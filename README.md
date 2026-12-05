@@ -1,66 +1,110 @@
-# Bingo en red · Contrato de comunicación
+# Bingo en red · Contrato de comunicación propuesto (v1)
 
 ```mermaid
 flowchart TD
-    A["1. Iniciar sesión"] -->|Aceptada| B["2. Comprar cartones"]
-    A -->|Rechazada| A
-    B -->|Compra aceptada| F["6. Actualizar el saldo"]
-    B -->|Espera al administrador| D["3. Anunciar el inicio"]
-    D --> E["4. Anunciar una bola"]
-    E -->|Falta completar la figura| E
-    E -->|Se completa la figura| G["5. Cantar y validar bingo"]
-    G -->|Canto inválido| E
-    G -->|Premio confirmado| F
+    A["1. Conectar por IP y puerto, verificar TLS y saludar"] --> B["2. Identificarse"]
+    B --> C["3. Pedir acceso al lobby"]
+    C -->|Admitido| D["4. Comprar cartones"]
+    D --> H["8. Recibir saldo privado"]
+    D --> E["5. Recibir inicio"]
+    E --> F["6. Recibir bolas"]
+    F --> G["7. Cantar bingo"]
+    G -->|Inválido| F
+    G -->|Válido| H
+    H -->|Premio| I["9. Recibir fin de partida"]
+    F -->|Cancelación o sin bolas| I
+    I --> J["10. Salir o reconectar"]
+    J -->|Reconexión| A
 ```
 
-Hay **6 procesos de comunicación** que usan los **12 tipos de mensaje** del módulo `comun`. Un proceso puede usar varios mensajes. Por ejemplo, para ingresar se envía `LOGIN` y se recibe `LOGIN_OK` o `LOGIN_ERROR`.
+Hay **10 procesos de red**. El flujo principal se lee desde la conexión hasta el cierre. Un corte puede llevar al paso 10 desde cualquier punto.
 
-**Estado del contrato.** La rama `Red` ya define los nombres de los mensajes, su envoltura JSON y los modelos de datos. Las dos aplicaciones muestran pantallas iniciales. Las entradas, respuestas y secuencias de las siguientes fichas son la propuesta para implementar la comunicación por TCP.
+**Qué existe en Java.** El módulo `comun` define la envoltura JSON y 12 tipos de mensaje. Para completar el contrato se proponen cinco tipos adicionales: `SALUDO`, `SALUDO_OK`, `ENTRAR_LOBBY`, `LOBBY_OK` y `FIN_PARTIDA`. Estos cinco todavía deben incorporarse a `TipoMensaje` al implementar el protocolo. Las fichas siguientes definen el intercambio previsto.
 
-| Proceso | Quién lo inicia |
-| --- | --- |
-| [1. Iniciar sesión](#proceso-1) | Cliente |
-| [2. Comprar cartones](#proceso-2) | Cliente |
-| [3. Anunciar el inicio](#proceso-3) | Servidor |
-| [4. Anunciar una bola](#proceso-4) | Servidor |
-| [5. Cantar y validar bingo](#proceso-5) | Cliente |
-| [6. Actualizar el saldo](#proceso-6) | Servidor |
+## Reglas comunes
 
-## Formato de un mensaje
+- **Dirección.** Ambos equipos configuran el mismo puerto (propuesta: `5050`). La IP que se escribe en el cliente es la del equipo servidor en la LAN. No hace falta buscar jugadores por la red. El sistema operativo realiza el intercambio TCP y Java entrega cada conexión aceptada al servidor.
+- **Seguridad.** Se propone TLS 1.2 o 1.3. Los clientes deben confiar en el certificado del laboratorio y verificar el nombre o la IP que figure en él antes de enviar `LOGIN`.
+- **Formato.** Un objeto JSON en UTF-8 por línea, terminado en LF. Un receptor junta fragmentos hasta el LF y separa las líneas si llegan varias juntas. Límite propuesto: 65 536 bytes antes del LF. Una línea ilegible o demasiado larga cierra el socket. Cada socket envía líneas completas en orden.
+- **Campos.** `tipo` es el nombre del mensaje. Si hay datos, `payload` es un **texto** que contiene otro JSON. En las fichas, las llaves muestran los campos de ese JSON interior. Los mensajes sin datos omiten `payload`.
+- **Orden.** El cliente espera la respuesta de cada solicitud antes de enviar la siguiente. Los avisos del servidor pueden llegar mientras espera. Un mensaje fuera de fase recibe `ERROR {codigo, motivo}`. Las solicitudes de una partida distinta reciben `PARTIDA_INCORRECTA`. Si hay un `operacionId` válido en la solicitud rechazada, se devuelve en el error.
+- **Esperas.** Propuesta inicial de 5 segundos para conectar, negociar TLS o esperar una respuesta. Si vence el plazo, el cliente cierra el socket y ofrece reconectar. Un lobby sin sorteos puede estar en silencio: la espera de una respuesta y la espera de una bola son distintas. Para detectar conexiones inactivas por un corte, ambos extremos habilitan TCP keepalive; el tiempo de detección depende del sistema operativo.
 
-`tipo` contiene un valor de `TipoMensaje`. Si hay datos, `payload` es un **texto que contiene JSON**. Por eso aparecen comillas escapadas en el mensaje que viaja por la red. Por ejemplo, si sale el 7:
+Ejemplo de una bola tal como viaja en la conexión:
 
 ```json
-{"tipo":"BOLITA","payload":"{\"numero\":7}"}
+{"tipo":"BOLITA","payload":"{\"partidaId\":\"p1\",\"turno\":1,\"numero\":7}"}
 ```
 
-En Java, `Mensaje.crear(tipo, datos).aJson()` prepara el mensaje. Quien lo recibe usa `Mensaje.desdeJson(linea)` y `obtenerDatos(...)` para leer los datos. Si se llama a `Mensaje.crear(tipo)` sin datos, Gson omite `payload`. Para distinguir un mensaje del siguiente en TCP, proponemos enviar cada uno en una línea UTF-8 terminada en un salto de línea.
+## 1. Abrir la conexión y acordar la versión
 
-<a id="proceso-1"></a>
+El administrador indica la IP o el nombre del servidor y el puerto. El servidor escucha en la interfaz de la LAN. El cliente inicia la conexión. Al aceptarla, el servidor obtiene un socket exclusivo para ese cliente. La IP identifica un extremo de red; la identidad del jugador se comprueba en el paso 2.
 
-## 1. Iniciar sesión
+```mermaid
+sequenceDiagram
+    participant C as Cliente
+    participant S as Servidor
+    C->>S: TCP SYN
+    S-->>C: TCP SYN-ACK
+    C->>S: TCP ACK
+    C->>S: Iniciar TLS
+    S-->>C: Certificado del servidor
+    C->>C: Verificar confianza y nombre o IP
+    C->>S: SALUDO con versión
+    alt Versión 1
+        S-->>C: SALUDO_OK con versión 1
+    else Versión incompatible
+        S-->>C: ERROR de versión y cierre
+    end
+```
+
+| Mensaje de entrada o aviso | Respuesta o efecto |
+| --- | --- |
+| `SALUDO {version: 1}` | `SALUDO_OK {version: 1}`. Con otra versión, `ERROR` con código `VERSION` y cierre. Si falla TCP o TLS, el cliente indica el fallo y no envía credenciales. |
+
+## 2. Identificar al jugador
+
+Con el saludo aceptado, el servidor vincula el usuario al socket. Una sesión identificada todavía debe pedir acceso al lobby.
 
 ```mermaid
 sequenceDiagram
     participant C as Cliente
     participant S as Servidor
     C->>S: LOGIN
-    alt Datos válidos
+    alt Credenciales válidas y cuenta disponible
         S-->>C: LOGIN_OK
-    else Ingreso rechazado
+    else Credenciales inválidas o sesión ya activa
         S-->>C: LOGIN_ERROR
     end
 ```
 
-| Campo | Contrato propuesto |
+| Mensaje de entrada o aviso | Respuesta o efecto |
 | --- | --- |
-| Cuándo ocurre | El jugador se identifica al conectarse. |
-| Mensaje y datos | `LOGIN` · `id` y `clave`, ambos cifrados (textos). |
-| Resultado | `LOGIN_OK` · `id`, `nombre` y `saldo` del jugador. `LOGIN_ERROR` · `motivo` si falla el ingreso. |
+| `LOGIN {id, clave}`. Los dos textos viajan cifrados por TLS. La propuesta v1 envía ambos campos como texto dentro del canal TLS verificado. | `LOGIN_OK {id, nombre, saldo}` o `LOGIN_ERROR {codigo, motivo}`. `CREDENCIALES` permite reintentar. `SESION_ACTIVA` conserva la primera sesión. |
 
-<a id="proceso-2"></a>
+## 3. Pedir acceso al lobby
 
-## 2. Comprar cartones
+El lobby es la sala de espera de una partida. Para esta versión se propone una sola sala por servidor. El administrador abre la sala antes de aceptar jugadores.
+
+```mermaid
+sequenceDiagram
+    participant C as Cliente
+    participant S as Servidor
+    C->>S: ENTRAR_LOBBY
+    alt Sala abierta o jugador que vuelve a su partida
+        S-->>C: LOBBY_OK con el estado actual
+    else Sin partida o partida ya iniciada para un jugador nuevo
+        S-->>C: ERROR
+    end
+```
+
+| Mensaje de entrada o aviso | Respuesta o efecto |
+| --- | --- |
+| `ENTRAR_LOBBY` sin datos, después de `LOGIN_OK`. | `LOBBY_OK` lleva el estado descrito al final. Después llegan los avisos de esa partida. Un segundo pedido devuelve el estado actual. Un usuario nuevo recibe `SIN_SALA` si todavía no hay partida o `SALA_CERRADA` si las compras cerraron. Sin ingreso previo recibe `FUERA_DE_ORDEN`. |
+
+## 4. Comprar cartones
+
+Solo un miembro de una sala en espera puede solicitar la compra.
 
 ```mermaid
 sequenceDiagram
@@ -75,104 +119,134 @@ sequenceDiagram
     end
 ```
 
-| Campo | Contrato propuesto |
+| Mensaje de entrada o aviso | Respuesta o efecto |
 | --- | --- |
-| Cuándo ocurre | El jugador entra a la partida antes del primer sorteo. |
-| Mensaje y datos | `COMPRAR_CARTONES` · `cantidad` (entero). Entre 1 y 4 cartones en total por jugador. |
-| Resultado | `CARTONES_ASIGNADOS` · lista de objetos `Carton`. Si falta saldo, se excede el límite o la partida ya empezó, `ERROR` con `motivo`. |
+| `COMPRAR_CARTONES {partidaId, operacionId, cantidad}`. `cantidad` es un entero de 1 a 4. | `CARTONES_ASIGNADOS {partidaId, operacionId, cartones}` y luego el saldo privado. Códigos de rechazo: `COMPRA_CERRADA`, `LIMITE_CARTONES`, `SALDO_INSUFICIENTE` o `DATOS_INVALIDOS`. Cada jugador recibe solo sus cartones. |
 
-<a id="proceso-3"></a>
+## 5. Comunicar el inicio
 
-## 3. Anunciar el inicio
+El administrador inicia la partida. El servidor avisa a todos sus miembros conectados y cierra las compras.
 
 ```mermaid
 sequenceDiagram
     participant C as Cliente
     participant S as Servidor
-    S->>S: El administrador inicia la partida
     S-->>C: INICIO_JUEGO
     C->>C: Mostrar la modalidad
 ```
 
-| Campo | Contrato propuesto |
+| Mensaje de entrada o aviso | Respuesta o efecto |
 | --- | --- |
-| Cuándo ocurre | El administrador elige la figura ganadora e inicia la partida desde el servidor. |
-| Mensaje y datos | `INICIO_JUEGO` · `modalidad` (uno de los valores de `TipoJuego`). |
-| Resultado | Cada cliente muestra la figura que debe completar. |
+| `INICIO_JUEGO {partidaId, modalidad}`. | Aviso sin respuesta. La fase cambia de `ESPERA` a `EN_JUEGO`. |
 
-<a id="proceso-4"></a>
+## 6. Comunicar cada bola
 
-## 4. Anunciar una bola
+Cada bola tiene un turno consecutivo que empieza en 1. Todos los clientes de la partida reciben el mismo turno y número.
 
 ```mermaid
 sequenceDiagram
     participant C as Cliente
     participant S as Servidor
-    S->>S: Sortear un número
-    S-->>C: BOLITA
-    alt El jugador marca a tiempo
-        C->>C: Marcar la casilla
-    else Pasan 10 segundos
-        C->>C: Marcar las coincidencias pendientes
-    end
+    S-->>C: BOLITA con turno y número
+    C->>C: Actualizar tablero y marcado local
 ```
 
-| Campo | Contrato propuesto |
+| Mensaje de entrada o aviso | Respuesta o efecto |
 | --- | --- |
-| Cuándo ocurre | El administrador pulsa el botón de sorteo. |
-| Mensaje y datos | `BOLITA` · `numero` (entero). El servidor elige un número que aún no haya salido. |
-| Resultado | Los clientes muestran el número. Si pasan 10 segundos, cada cliente marca las casillas pendientes de sus cartones. |
+| `BOLITA {partidaId, turno, numero}`. | Aviso sin respuesta. Un turno ya recibido se ignora. Si falta un turno, el cliente consulta el estado con `ENTRAR_LOBBY`. Marcar una casilla, a mano o a los 10 segundos, es una acción local. |
 
-<a id="proceso-5"></a>
+## 7. Cantar y anunciar bingo
 
-## 5. Cantar y validar bingo
+El canto manual y el automático viajan con el mismo tipo de mensaje. El cliente envía el serial de su cartón.
 
 ```mermaid
 sequenceDiagram
     participant C as Cliente
     participant S as Servidor
     C->>S: CANTAR_BINGO
-    alt Cartón ganador
-        S-->>C: GANADOR para los jugadores
-        S-->>C: ACTUALIZAR_SALDO para quien cobra
-    else El cartón no cumple
-        S-->>C: BINGO_INVALIDO para quien cantó
+    alt Canto válido
+        S-->>C: GANADOR para la partida
+    else Canto inválido
+        S-->>C: BINGO_INVALIDO solo al solicitante
     end
 ```
 
-| Campo | Contrato propuesto |
+| Mensaje de entrada o aviso | Respuesta o efecto |
 | --- | --- |
-| Cuándo ocurre | El jugador completa la figura y canta, o el cliente canta automáticamente al vencer el plazo de 10 segundos. Falta acordar desde qué momento se cuenta ese plazo. |
-| Mensaje y datos | `CANTAR_BINGO` · `serial` del cartón (texto). |
-| Resultado | `GANADOR` · `id`, `serial` y `premio` para anunciar el resultado. `BINGO_INVALIDO` · `motivo`, solo para quien cantó. El servidor revisa dueño, figura y bolas cantadas. |
+| `CANTAR_BINGO {partidaId, operacionId, serial}`. | `GANADOR {partidaId, id, serial, premio}` se difunde a los miembros. `BINGO_INVALIDO {partidaId, operacionId, motivo}` es privado. Un canto aceptado recibe como resultado el anuncio del ganador. |
 
-<a id="proceso-6"></a>
+## 8. Enviar el saldo
 
-## 6. Actualizar el saldo
+El servidor envía el total al dueño de la cuenta después de un cobro, un pago o un ajuste.
 
 ```mermaid
 sequenceDiagram
     participant C as Cliente
     participant S as Servidor
-    S->>S: Registrar el movimiento
     S-->>C: ACTUALIZAR_SALDO
-    C->>C: Mostrar el nuevo saldo
+    C->>C: Sustituir el saldo mostrado
 ```
 
-| Campo | Contrato propuesto |
+| Mensaje de entrada o aviso | Respuesta o efecto |
 | --- | --- |
-| Cuándo ocurre | Se confirma una compra, se paga un premio o el administrador ajusta el saldo. |
-| Mensaje y datos | `ACTUALIZAR_SALDO` · `saldo` (número), con el total después del movimiento. |
-| Resultado | Solo el jugador afectado actualiza el saldo que ve en pantalla. |
+| `ACTUALIZAR_SALDO {saldo}`. `saldo` es un número. | Aviso privado sin respuesta. El cliente sustituye el valor anterior por el total recibido. |
 
-## Datos compartidos
+## 9. Comunicar el fin de la partida
 
-| Nombre en Java | Datos |
+El fin explícito permite cerrar la partida también cuando se cancela o se agotan las bolas.
+
+```mermaid
+sequenceDiagram
+    participant C as Cliente
+    participant S as Servidor
+    opt Hay premio
+        S-->>C: GANADOR
+        S-->>C: ACTUALIZAR_SALDO solo al ganador
+    end
+    S-->>C: FIN_PARTIDA para todos
+```
+
+| Mensaje de entrada o aviso | Respuesta o efecto |
 | --- | --- |
-| `Carton` | `serial` (texto), `numeros` (matriz de 5 × 5 enteros) y `marcados` (matriz de 5 × 5 valores verdadero/falso). El centro es libre: vale 0 y empieza marcado. |
-| `TipoJuego` | `LINEA_HORIZONTAL`, `LINEA_VERTICAL`, `DIAGONAL`, `CUATRO_ESQUINAS` o `CARTON_LLENO`. |
-| `Usuario` | `id`, `nombre` y `telefono` son textos, `saldo` es un número y `esAdmin` indica si es administrador. Cada mensaje incluye solo los datos indicados en su ficha. |
+| `FIN_PARTIDA {partidaId, motivo}`. Motivos propuestos: `BINGO`, `CANCELADA` y `SIN_BOLAS`. | La fase pasa a `FINALIZADA`. El cliente deja de aceptar compras y cantos. Si el usuario quiere entrar a una nueva partida, pide acceso de nuevo cuando el administrador abra la sala. |
 
-El error general `ERROR` comunica un rechazo que no tiene mensaje propio. Proponemos un campo `motivo` con una explicación breve. El ingreso y la validación de bingo tienen sus propios rechazos, `LOGIN_ERROR` y `BINGO_INVALIDO`.
+## 10. Salir o recuperar la conexión
 
-[Tipos de mensaje](comun/src/main/java/com/bingo/comun/protocolo/TipoMensaje.java) · [Formato JSON](comun/src/main/java/com/bingo/comun/protocolo/Mensaje.java) · [Modelos](comun/src/main/java/com/bingo/comun/modelo)
+Al salir, el cliente cierra TLS y TCP. Ante un corte, ambos lados descartan el socket. El servidor libera la sesión al detectar el cierre, pero conserva el estado de la partida. Una reconexión recibe un socket nuevo.
+
+```mermaid
+sequenceDiagram
+    participant C as Cliente
+    participant S as Servidor
+    C--xS: Cierre o corte detectado
+    opt El jugador vuelve
+        C->>S: Nueva conexión TLS y SALUDO
+        S-->>C: SALUDO_OK
+        C->>S: LOGIN
+        S-->>C: LOGIN_OK
+        C->>S: ENTRAR_LOBBY
+        S-->>C: LOBBY_OK con el estado recuperado
+    end
+```
+
+| Mensaje de entrada o aviso | Respuesta o efecto |
+| --- | --- |
+| Cierre del socket. No hay mensaje JSON de salida. | Si el jugador ya pertenecía a la partida, puede recuperar sus cartones, bolas y saldo durante el juego y consultar el resultado hasta que se abra la siguiente sala. Si otro socket de su cuenta sigue activo, rige `SESION_ACTIVA`. |
+
+## Datos para entrar o volver al lobby
+
+La sesión pasa por estos estados en orden: conexión segura, saludo aceptado, usuario identificado y miembro del lobby. El servidor toma la identidad del socket autenticado para cada compra y canto. Hasta aceptar `ENTRAR_LOBBY`, no envía números ni resultados a ese socket. La pantalla pasa al juego al recibir `INICIO_JUEGO`; una reconexión puede llegar directamente a una partida ya iniciada.
+
+`LOBBY_OK` devuelve el estado en el momento de aceptar la solicitud. El servidor prepara ese estado y registra al jugador para los avisos en el mismo paso. Así, la siguiente bola llega después de la respuesta y ninguna queda entre la consulta y el registro.
+
+| Campo | Contenido |
+| --- | --- |
+| `partidaId`, `fase` | Identificador de texto único para la partida y fase: `ESPERA`, `EN_JUEGO` o `FINALIZADA`. |
+| `modalidad` | Valor de `TipoJuego`. Puede ser `null` mientras el administrador decide. |
+| `saldo`, `cartones` | Saldo y lista de cartones del jugador autenticado. Cada cartón lleva `serial`, `numeros` y `marcados` (matrices de 5 × 5, con centro libre). |
+| `bolas` | Lista de números en orden de salida. Su longitud indica el último turno. Al reconectar, se reconstruyen las marcas a partir de esa lista y se cancelan temporizadores anteriores. |
+| `ganadores`, `motivoFin` | Lista de resultados con los campos de `GANADOR` y motivo de cierre. Antes del resultado, la lista está vacía y el motivo es `null`. |
+
+**Compra o canto sin respuesta.** El cliente genera un `operacionId` único por operación y conserva los datos enviados. Si pierde la respuesta, vuelve a entrar y consulta la misma partida. Al repetir el mismo identificador y contenido, el servidor devuelve el resultado privado previamente registrado para ese jugador, sin repetir cobros, premios ni avisos públicos. Reutilizar el identificador con otros datos devuelve `OPERACION_DISTINTA`. El reconocimiento de reintentos se limita a esa partida, mientras el servidor conserve su estado. Tras un reinicio sin recuperación o un cambio de partida, el cliente no reenvía operaciones anteriores.
+
+[Tipos de mensaje actuales](comun/src/main/java/com/bingo/comun/protocolo/TipoMensaje.java) · [Envoltura JSON](comun/src/main/java/com/bingo/comun/protocolo/Mensaje.java) · [Modelos](comun/src/main/java/com/bingo/comun/modelo)
