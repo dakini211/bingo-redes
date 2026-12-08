@@ -156,6 +156,43 @@ class IntegracionRedBdTest {
         }
     }
 
+    @Test
+    void validacionesDeLimiteSaldoYReLogin() throws Exception {
+        usuarioDAO.registrarUsuario(new Usuario("pobre", "Jugador Sin Saldo", "0414", 5.0, false), "clave");
+        ClienteTCP cliente = new ClienteTCP();
+        BlockingQueue<Mensaje> cola = new LinkedBlockingQueue<>();
+
+        try {
+            cliente.conectar("127.0.0.1", puerto, cola::add);
+
+            // Compra sin autenticar
+            cliente.enviarCompraCartones(1);
+            Mensaje sinLogin = esperarTipo(cola, TipoMensaje.ERROR);
+            assertTrue(sinLogin.getPayload().contains("sesión"));
+
+            // Login válido
+            cliente.enviarLogin("pobre", "clave");
+            assertEquals(TipoMensaje.LOGIN_OK, esperarTipo(cola, TipoMensaje.LOGIN_OK).getTipo());
+
+            // Re-login en el mismo socket rechazado
+            cliente.enviarLogin("jugador01", "clave123");
+            Mensaje relogin = esperarTipo(cola, TipoMensaje.LOGIN_ERROR);
+            assertTrue(relogin.getPayload().contains("ya inició sesión"));
+
+            // Saldo insuficiente ($5 < $10)
+            cliente.enviarCompraCartones(1);
+            Mensaje sinSaldo = esperarTipo(cola, TipoMensaje.ERROR);
+            assertTrue(sinSaldo.getPayload().contains("Saldo insuficiente"));
+
+            // Cantidad fuera de rango (5 > máximo 4)
+            cliente.enviarCompraCartones(5);
+            Mensaje limite = esperarTipo(cola, TipoMensaje.ERROR);
+            assertTrue(limite.getPayload().contains("Cantidad inválida"));
+        } finally {
+            cliente.desconectar();
+        }
+    }
+
     private Mensaje esperarTipo(BlockingQueue<Mensaje> cola, TipoMensaje tipoEsperado) throws InterruptedException {
         long limite = System.currentTimeMillis() + 5000;
         while (System.currentTimeMillis() < limite) {

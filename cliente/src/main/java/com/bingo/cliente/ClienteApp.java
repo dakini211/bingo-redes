@@ -27,26 +27,28 @@ public class ClienteApp extends Application {
 
         btnProbar.setOnAction(e -> {
             try {
-                clienteTCP.conectar("127.0.0.1", 5000, msg -> {
-                    switch (msg.getTipo()) {
-                        case LOGIN_OK -> {
-                            Usuario u = msg.obtenerDatos(Usuario.class);
-                            estado.setText("Conectado como: " + u.getNombre() + " | Saldo: $" + u.getSaldo());
-                            btnComprar.setDisable(false);
+                if (!clienteTCP.isConectado()) {
+                    clienteTCP.conectar("127.0.0.1", 5000, msg -> {
+                        switch (msg.getTipo()) {
+                            case LOGIN_OK -> {
+                                Usuario u = msg.obtenerDatos(Usuario.class);
+                                estado.setText("Conectado como: " + u.getNombre() + " | Saldo: $" + u.getSaldo());
+                                btnComprar.setDisable(false);
+                            }
+                            case CARTONES_ASIGNADOS -> {
+                                Type tipoLista = new TypeToken<List<Carton>>() {}.getType();
+                                List<Carton> cartones = msg.obtenerDatos(tipoLista);
+                                estado.setText("Cartones asignados: " + cartones.size()
+                                        + " (Serial: " + cartones.get(0).getSerial() + ")");
+                            }
+                            case ACTUALIZAR_SALDO -> {
+                                Double nuevoSaldo = msg.obtenerDatos(Double.class);
+                                estado.setText(estado.getText() + " | Saldo actual: $" + nuevoSaldo);
+                            }
+                            default -> estado.setText("Respuesta: " + msg.getTipo() + " -> " + msg.getPayload());
                         }
-                        case CARTONES_ASIGNADOS -> {
-                            Type tipoLista = new TypeToken<List<Carton>>() {}.getType();
-                            List<Carton> cartones = msg.obtenerDatos(tipoLista);
-                            estado.setText("Cartones asignados: " + cartones.size()
-                                    + " (Serial: " + cartones.get(0).getSerial() + ")");
-                        }
-                        case ACTUALIZAR_SALDO -> {
-                            Double nuevoSaldo = msg.obtenerDatos(Double.class);
-                            estado.setText(estado.getText() + " | Saldo actual: $" + nuevoSaldo);
-                        }
-                        default -> estado.setText("Respuesta: " + msg.getTipo() + " -> " + msg.getPayload());
-                    }
-                });
+                    });
+                }
                 clienteTCP.enviarLogin("jugador01", "clave123");
             } catch (Exception ex) {
                 estado.setText("Error: " + ex.getMessage());

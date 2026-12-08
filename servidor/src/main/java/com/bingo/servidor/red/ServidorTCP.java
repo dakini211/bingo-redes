@@ -77,6 +77,10 @@ public class ServidorTCP {
     }
 
     public synchronized void autenticarUsuario(ManejadorCliente cliente, String id, String passwordPlano) {
+        if (cliente.getUsuarioAutenticado() != null) {
+            cliente.enviar(Mensaje.crear(TipoMensaje.LOGIN_ERROR, "Este cliente ya inició sesión"));
+            return;
+        }
         if (id == null || id.isBlank() || passwordPlano == null || passwordPlano.isBlank()) {
             cliente.enviar(Mensaje.crear(TipoMensaje.LOGIN_ERROR, "Credenciales inválidas"));
             return;
@@ -206,6 +210,9 @@ public class ServidorTCP {
     }
 
     public synchronized void iniciarPartida(TipoJuego modalidad) {
+        if (modalidad == null) {
+            throw new IllegalArgumentException("La modalidad no puede ser nula");
+        }
         gestorPartida.iniciarPartida(modalidad);
         JsonObject datos = new JsonObject();
         datos.addProperty("modalidad", modalidad.name());

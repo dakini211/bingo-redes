@@ -4,6 +4,7 @@ import com.bingo.comun.protocolo.Mensaje;
 import com.bingo.comun.protocolo.TipoMensaje;
 import com.bingo.comun.seguridad.EncriptadorAES;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonSyntaxException;
 import javafx.application.Platform;
 
 import java.io.*;
@@ -27,9 +28,13 @@ public class ClienteTCP {
             try {
                 String linea;
                 while ((linea = entrada.readLine()) != null) {
-                    Mensaje msg = Mensaje.desdeJson(linea);
-                    if (this.alRecibirMensaje != null) {
-                        entregarMensaje(msg);
+                    try {
+                        Mensaje msg = Mensaje.desdeJson(linea);
+                        if (msg != null && this.alRecibirMensaje != null) {
+                            entregarMensaje(msg);
+                        }
+                    } catch (JsonSyntaxException e) {
+                        System.err.println("Mensaje inválido recibido del servidor: " + e.getMessage());
                     }
                 }
             } catch (IOException e) {

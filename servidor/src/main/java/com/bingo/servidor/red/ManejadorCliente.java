@@ -7,6 +7,7 @@ import com.bingo.comun.seguridad.EncriptadorAES;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonSyntaxException;
 
 import java.io.*;
 import java.net.Socket;
@@ -17,7 +18,7 @@ public class ManejadorCliente implements Runnable {
     private final ServidorTCP servidor;
     private PrintWriter salida;
     private BufferedReader entrada;
-    private Usuario usuarioAutenticado;
+    private volatile Usuario usuarioAutenticado;
 
     public ManejadorCliente(Socket socket, ServidorTCP servidor) {
         this.socket = socket;
@@ -32,8 +33,12 @@ public class ManejadorCliente implements Runnable {
 
             String linea;
             while ((linea = entrada.readLine()) != null) {
-                Mensaje mensaje = Mensaje.desdeJson(linea);
-                procesarMensaje(mensaje);
+                try {
+                    Mensaje mensaje = Mensaje.desdeJson(linea);
+                    procesarMensaje(mensaje);
+                } catch (JsonSyntaxException e) {
+                    enviar(Mensaje.crear(TipoMensaje.ERROR, "JSON inválido"));
+                }
             }
         } catch (IOException e) {
             System.out.println("Cliente desconectado: " + socket.getInetAddress());
@@ -52,7 +57,9 @@ public class ManejadorCliente implements Runnable {
             switch (mensaje.getTipo()) {
                 case LOGIN -> {
                     JsonObject datos = mensaje.obtenerDatos(JsonObject.class);
-                    if (datos == null || !datos.has("id") || !datos.has("password")) {
+                    if (datos == null
+                            || !datos.has("id") || datos.get("id").isJsonNull()
+                            || !datos.has("password") || datos.get("password").isJsonNull()) {
                         enviar(Mensaje.crear(TipoMensaje.LOGIN_ERROR, "Faltan credenciales"));
                         return;
                     }
@@ -111,10 +118,6 @@ public class ManejadorCliente implements Runnable {
         if (salida != null) {
             salida.println(mensaje.aJson());
         }
-    }
-
-    private String idActual() {
-        return usuarioAutenticado != null ? usuarioAutenticado.getId() : "Anónimo";
     }
 
     public void cerrar() {
