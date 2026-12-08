@@ -4,7 +4,9 @@ import com.bingo.comun.modelo.Usuario;
 import com.bingo.comun.protocolo.Mensaje;
 import com.bingo.comun.protocolo.TipoMensaje;
 import com.bingo.comun.seguridad.EncriptadorAES;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import java.io.*;
 import java.net.Socket;
@@ -42,24 +44,29 @@ public class ManejadorCliente implements Runnable {
     }
 
     private void procesarMensaje(Mensaje mensaje) {
+        if (mensaje == null || mensaje.getTipo() == null) {
+            enviar(Mensaje.crear(TipoMensaje.ERROR, "Mensaje malformado"));
+            return;
+        }
         try {
             switch (mensaje.getTipo()) {
                 case LOGIN -> {
                     JsonObject datos = mensaje.obtenerDatos(JsonObject.class);
+                    if (datos == null || !datos.has("id") || !datos.has("password")) {
+                        enviar(Mensaje.crear(TipoMensaje.LOGIN_ERROR, "Faltan credenciales"));
+                        return;
+                    }
                     String idPlano = EncriptadorAES.desencriptar(datos.get("id").getAsString());
                     String passPlano = EncriptadorAES.desencriptar(datos.get("password").getAsString());
-
-                    // TODO: Reemplazar con consulta real a UsuarioDAO (Integrante 2)
-                    if (!idPlano.isBlank() && !passPlano.isBlank()) {
-                        this.usuarioAutenticado = new Usuario(idPlano, "Jugador " + idPlano, "0000", 100.0, false);
-                        enviar(Mensaje.crear(TipoMensaje.LOGIN_OK, usuarioAutenticado));
-                    } else {
-                        enviar(Mensaje.crear(TipoMensaje.LOGIN_ERROR, "Credenciales inválidas"));
-                    }
+                    servidor.autenticarUsuario(this, idPlano, passPlano);
                 }
-                case COMPRAR_CARTONES, CANTAR_BINGO -> {
-                    // Aquí se conectará GestorPartida / ValidadorBingo del Integrante 2
-                    System.out.println("Evento recibido de " + idActual() + ": " + mensaje.getTipo());
+                case COMPRAR_CARTONES -> {
+                    int cantidad = extraerCantidad(mensaje);
+                    servidor.procesarCompraCartones(this, cantidad);
+                }
+                case CANTAR_BINGO -> {
+                    String serial = extraerSerial(mensaje);
+                    servidor.procesarCantoBingo(this, serial);
                 }
                 default -> enviar(Mensaje.crear(TipoMensaje.ERROR, "Tipo de mensaje no soportado"));
             }
@@ -68,7 +75,39 @@ public class ManejadorCliente implements Runnable {
         }
     }
 
-    public void enviar(Mensaje mensaje) {
+    private int extraerCantidad(Mensaje mensaje) {
+        if (mensaje.getPayload() == null) return -1;
+        JsonElement el = JsonParser.parseString(mensaje.getPayload());
+        if (el.isJsonObject() && el.getAsJsonObject().has("cantidad")) {
+            return el.getAsJsonObject().get("cantidad").getAsInt();
+        }
+        if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isNumber()) {
+            return el.getAsInt();
+        }
+        return -1;
+    }
+
+    private String extraerSerial(Mensaje mensaje) {
+        if (mensaje.getPayload() == null) return null;
+        JsonElement el = JsonParser.parseString(mensaje.getPayload());
+        if (el.isJsonObject() && el.getAsJsonObject().has("serial")) {
+            return el.getAsJsonObject().get("serial").getAsString();
+        }
+        if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isString()) {
+            return el.getAsString();
+        }
+        return null;
+    }
+
+    public Usuario getUsuarioAutenticado() {
+        return usuarioAutenticado;
+    }
+
+    public void setUsuarioAutenticado(Usuario usuarioAutenticado) {
+        this.usuarioAutenticado = usuarioAutenticado;
+    }
+
+    public synchronized void enviar(Mensaje mensaje) {
         if (salida != null) {
             salida.println(mensaje.aJson());
         }

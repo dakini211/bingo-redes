@@ -1,5 +1,6 @@
 package com.bingo.servidor;
 
+import com.bingo.servidor.bd.ConexionSQLite;
 import com.bingo.servidor.red.ServidorTCP;
 import javafx.application.Application;
 import javafx.scene.Scene;
@@ -12,13 +13,18 @@ public class ServidorApp extends Application {
 
     @Override
     public void start(Stage stage) {
+        ConexionSQLite.inicializarBD();
         servidorTCP = new ServidorTCP(5000);
+        servidorTCP.inicializarUsuariosPorDefecto();
         servidorTCP.iniciar();
 
-        Label titulo = new Label("Servidor de Bingo - Escuchando en puerto 5000");
+        Label titulo = new Label("Servidor de Bingo - Escuchando en puerto 5000 (SQLite activo)");
         stage.setTitle("Bingo LAN - Administrador");
         stage.setScene(new Scene(new StackPane(titulo), 500, 350));
-        stage.setOnCloseRequest(e -> servidorTCP.detener());
+        stage.setOnCloseRequest(e -> {
+            servidorTCP.detener();
+            ConexionSQLite.cerrarConexion();
+        });
         stage.show();
     }
 

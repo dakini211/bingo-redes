@@ -29,7 +29,7 @@ public class ClienteTCP {
                 while ((linea = entrada.readLine()) != null) {
                     Mensaje msg = Mensaje.desdeJson(linea);
                     if (this.alRecibirMensaje != null) {
-                        Platform.runLater(() -> this.alRecibirMensaje.accept(msg));
+                        entregarMensaje(msg);
                     }
                 }
             } catch (IOException e) {
@@ -40,6 +40,14 @@ public class ClienteTCP {
         hiloEscucha.start();
     }
 
+    private void entregarMensaje(Mensaje msg) {
+        try {
+            Platform.runLater(() -> this.alRecibirMensaje.accept(msg));
+        } catch (IllegalStateException toolkitNoIniciado) {
+            this.alRecibirMensaje.accept(msg);
+        }
+    }
+
     public void enviarLogin(String id, String password) throws Exception {
         JsonObject credenciales = new JsonObject();
         credenciales.addProperty("id", EncriptadorAES.encriptar(id));
@@ -47,7 +55,23 @@ public class ClienteTCP {
         enviar(Mensaje.crear(TipoMensaje.LOGIN, credenciales));
     }
 
-    public void enviar(Mensaje mensaje) {
+    public void enviarCompraCartones(int cantidad) {
+        JsonObject datos = new JsonObject();
+        datos.addProperty("cantidad", cantidad);
+        enviar(Mensaje.crear(TipoMensaje.COMPRAR_CARTONES, datos));
+    }
+
+    public void enviarCantarBingo(String serial) {
+        JsonObject datos = new JsonObject();
+        datos.addProperty("serial", serial);
+        enviar(Mensaje.crear(TipoMensaje.CANTAR_BINGO, datos));
+    }
+
+    public boolean isConectado() {
+        return socket != null && socket.isConnected() && !socket.isClosed();
+    }
+
+    public synchronized void enviar(Mensaje mensaje) {
         if (salida != null) {
             salida.println(mensaje.aJson());
         }

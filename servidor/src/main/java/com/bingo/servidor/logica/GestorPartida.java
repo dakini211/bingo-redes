@@ -16,9 +16,13 @@ public class GestorPartida {
     private final List<Integer> historialOrdenado = new ArrayList<>();
     private final Set<Integer> historialConjunto = new HashSet<>();
     private final Map<String, Carton> cartonesVendidos = new HashMap<>();
+    private final Map<String, String> duenoPorSerial = new HashMap<>();
+    private final Map<String, List<Carton>> cartonesPorUsuario = new HashMap<>();
 
     private TipoJuego modalidadActiva = TipoJuego.CARTON_LLENO;
     private boolean partidaEnCurso = false;
+    private double precioCarton = 10.0;
+    private double pozoAcumulado = 0.0;
 
     /**
      * Reinicia el biombo con las 75 bolitas barajadas, limpia el historial
@@ -62,7 +66,36 @@ public class GestorPartida {
     public synchronized void registrarCarton(Carton carton) {
         if (carton != null && carton.getSerial() != null) {
             cartonesVendidos.put(carton.getSerial(), carton);
+            pozoAcumulado += precioCarton;
         }
+    }
+
+    /**
+     * Registra un cartón vendido asociándolo a su comprador.
+     *
+     * @param idUsuario identificador del jugador propietario.
+     * @param carton    cartón generado y asignado al jugador.
+     */
+    public synchronized void registrarCarton(String idUsuario, Carton carton) {
+        if (carton != null && carton.getSerial() != null && idUsuario != null) {
+            registrarCarton(carton);
+            duenoPorSerial.put(carton.getSerial(), idUsuario);
+            cartonesPorUsuario.computeIfAbsent(idUsuario, k -> new ArrayList<>()).add(carton);
+        }
+    }
+
+    public synchronized String obtenerDuenoCarton(String serial) {
+        return duenoPorSerial.get(serial);
+    }
+
+    public synchronized List<Carton> obtenerCartonesUsuario(String idUsuario) {
+        List<Carton> lista = cartonesPorUsuario.get(idUsuario);
+        return lista == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(lista));
+    }
+
+    public synchronized int contarCartonesUsuario(String idUsuario) {
+        List<Carton> lista = cartonesPorUsuario.get(idUsuario);
+        return lista == null ? 0 : lista.size();
     }
 
     /**
@@ -83,10 +116,27 @@ public class GestorPartida {
     }
 
     /**
-     * Limpia los cartones vendidos (útil al iniciar una nueva ronda de ventas).
+     * Limpia los cartones vendidos y reinicia el pozo (útil al iniciar una nueva ronda de ventas).
      */
     public synchronized void limpiarCartones() {
         cartonesVendidos.clear();
+        duenoPorSerial.clear();
+        cartonesPorUsuario.clear();
+        pozoAcumulado = 0.0;
+    }
+
+    public synchronized double getPrecioCarton() {
+        return precioCarton;
+    }
+
+    public synchronized void setPrecioCarton(double precioCarton) {
+        if (precioCarton > 0) {
+            this.precioCarton = precioCarton;
+        }
+    }
+
+    public synchronized double getPozoAcumulado() {
+        return pozoAcumulado;
     }
 
     public synchronized Set<Integer> getHistorialBolitas() {

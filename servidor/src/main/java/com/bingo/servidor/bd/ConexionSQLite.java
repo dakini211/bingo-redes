@@ -11,24 +11,36 @@ import java.sql.Statement;
  */
 public class ConexionSQLite {
 
-    private static final String URL_BD = "jdbc:sqlite:bingo.db";
-    private static Connection conexion = null;
+    private static String urlBd = "jdbc:sqlite:bingo.db";
 
     private ConexionSQLite() {
         // Evita instanciación directa (patrón Singleton)
     }
 
     /**
-     * Obtiene la conexión activa a SQLite. Si no existe o está cerrada, la abre.
+     * Configura la URL JDBC de la base de datos (útil para pruebas automatizadas).
+     *
+     * @param nuevaUrl URL JDBC de SQLite.
+     */
+    public static synchronized void setUrlBd(String nuevaUrl) {
+        if (nuevaUrl != null && !nuevaUrl.isBlank()) {
+            urlBd = nuevaUrl;
+        }
+    }
+
+    /**
+     * Abre y devuelve una conexión independiente a SQLite con espera ante bloqueos,
+     * segura para usarse dentro de bloques try-with-resources desde múltiples hilos.
      *
      * @return instancia de {@link Connection} lista para operar.
      * @throws SQLException si ocurre un error al conectar con el archivo de BD.
      */
-    public static synchronized Connection getConexion() throws SQLException {
-        if (conexion == null || conexion.isClosed()) {
-            conexion = DriverManager.getConnection(URL_BD);
+    public static Connection getConexion() throws SQLException {
+        Connection conn = DriverManager.getConnection(urlBd);
+        try (Statement stmt = conn.createStatement()) {
+            stmt.execute("PRAGMA busy_timeout = 5000;");
         }
-        return conexion;
+        return conn;
     }
 
     /**
@@ -56,15 +68,10 @@ public class ConexionSQLite {
     }
 
     /**
-     * Cierra la conexión activa si se encuentra abierta.
+     * Método de compatibilidad para el cierre ordenado del servidor.
+     * Las conexiones se cierran automáticamente en cada operación try-with-resources.
      */
     public static synchronized void cerrarConexion() {
-        try {
-            if (conexion != null && !conexion.isClosed()) {
-                conexion.close();
-            }
-        } catch (SQLException e) {
-            System.err.println("Error al cerrar la conexión SQLite: " + e.getMessage());
-        }
+        // Sin conexión compartida persistente que cerrar
     }
 }

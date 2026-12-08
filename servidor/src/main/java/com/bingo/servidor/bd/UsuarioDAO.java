@@ -23,6 +23,9 @@ public class UsuarioDAO {
      * @return true si el registro fue exitoso; false si el ID ya existe o hubo error.
      */
     public boolean registrarUsuario(Usuario usuario, String passwordPlano) {
+        if (usuario == null || usuario.getId() == null || usuario.getId().isBlank() || passwordPlano == null) {
+            return false;
+        }
         String sql = "INSERT INTO usuarios (id, password, nombre, telefono, saldo, es_admin) VALUES (?, ?, ?, ?, ?, ?)";
         try (Connection conn = ConexionSQLite.getConexion();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -46,6 +49,9 @@ public class UsuarioDAO {
      * @return el objeto {@link Usuario} si las credenciales son válidas, o null en caso contrario.
      */
     public Usuario validarLogin(String id, String passwordPlano) {
+        if (id == null || passwordPlano == null) {
+            return null;
+        }
         String sql = "SELECT id, nombre, telefono, saldo, es_admin FROM usuarios WHERE id = ? AND password = ?";
         try (Connection conn = ConexionSQLite.getConexion();
              PreparedStatement ps = conn.prepareStatement(sql)) {
