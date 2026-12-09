@@ -85,7 +85,7 @@ public class ServidorTCP {
 
         for (int i = 1; i <= conectados; i++) {
             String id = String.format("jugador%02d", i);
-            if (usuarioDAO.buscarPorId(id) == null) {
+            if (usuarioDAO.obtenerPorId(id) == null) {
                 Usuario nuevo = new Usuario(id, "Jugador " + i, "0414-000000" + i, 100.0, false);
                 usuarioDAO.registrarUsuario(nuevo, "clave123");
                 creados++;
