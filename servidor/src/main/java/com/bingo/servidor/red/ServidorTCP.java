@@ -66,14 +66,32 @@ public class ServidorTCP {
     }
 
     /**
-     * Crea usuarios iniciales de prueba solo si la tabla de usuarios está vacía.
+     * Crea el usuario administrador por defecto si la tabla de usuarios está vacía.
      */
     public void inicializarUsuariosPorDefecto() {
         if (usuarioDAO.listarUsuarios().isEmpty()) {
             usuarioDAO.registrarUsuario(new Usuario("admin", "Administrador", "0414-0000000", 0.0, true), "admin123");
-            usuarioDAO.registrarUsuario(new Usuario("jugador01", "Jugador 01", "0414-1111111", 100.0, false), "clave123");
-            usuarioDAO.registrarUsuario(new Usuario("jugador02", "Jugador 02", "0414-2222222", 100.0, false), "clave123");
         }
+    }
+
+    /**
+     * Crea jugadores (jugador01..jugador0N) según la cantidad de clientes TCP conectados.
+     *
+     * @return cantidad de jugadores nuevos creados.
+     */
+    public int inicializarJugadoresSegunConectados() {
+        int conectados = getCantidadClientesConectados();
+        int creados = 0;
+
+        for (int i = 1; i <= conectados; i++) {
+            String id = String.format("jugador%02d", i);
+            if (usuarioDAO.buscarPorId(id) == null) {
+                Usuario nuevo = new Usuario(id, "Jugador " + i, "0414-000000" + i, 100.0, false);
+                usuarioDAO.registrarUsuario(nuevo, "clave123");
+                creados++;
+            }
+        }
+        return creados;
     }
 
     public synchronized void autenticarUsuario(ManejadorCliente cliente, String id, String passwordPlano) {
