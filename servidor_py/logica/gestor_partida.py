@@ -4,7 +4,7 @@ import random
 import threading
 from typing import Dict, List, Optional, Set
 
-from servidor_py.modelos import Carton, TipoJuego
+from comun_py.modelo import Carton, TipoJuego
 
 
 class GestorPartida:

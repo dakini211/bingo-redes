@@ -5,7 +5,7 @@ import sqlite3
 from typing import List, Optional
 
 from servidor_py.bd.conexion_sqlite import ConexionSQLite
-from servidor_py.modelos import Usuario
+from comun_py.modelo import Usuario
 
 
 class UsuarioDAO:

@@ -3,7 +3,7 @@
 import random
 import uuid
 
-from servidor_py.modelos import Carton
+from comun_py.modelo import Carton
 
 
 class GeneradorCartones:

@@ -2,7 +2,7 @@
 
 from typing import List, Set
 
-from servidor_py.modelos import Carton, TipoJuego
+from comun_py.modelo import Carton, TipoJuego
 
 
 class ValidadorBingo:

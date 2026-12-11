@@ -1,4 +1,4 @@
-"""Modelos base compartidos para el servidor de Bingo."""
+"""Modelos compartidos entre cliente y servidor."""
 
 from dataclasses import dataclass, field
 from enum import Enum

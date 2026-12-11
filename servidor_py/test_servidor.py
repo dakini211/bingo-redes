@@ -9,7 +9,7 @@ from servidor_py.bd.usuario_dao import UsuarioDAO
 from servidor_py.logica.generador_cartones import GeneradorCartones
 from servidor_py.logica.gestor_partida import GestorPartida
 from servidor_py.logica.validador_bingo import ValidadorBingo
-from servidor_py.modelos import TipoJuego, Usuario
+from comun_py.modelo import TipoJuego, Usuario
 
 
 class TestServidorBingo(unittest.TestCase):
