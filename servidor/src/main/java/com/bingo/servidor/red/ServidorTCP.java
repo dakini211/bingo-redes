@@ -1,5 +1,6 @@
 package com.bingo.servidor.red;
 
+import com.bingo.comun.logica.ValidadorCarton;
 import com.bingo.comun.modelo.Carton;
 import com.bingo.comun.modelo.TipoJuego;
 import com.bingo.comun.modelo.Usuario;
@@ -14,14 +15,18 @@ import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 public class ServidorTCP {
     private static final int MAX_CARTONES_POR_JUGADOR = 4;
+    private static final DateTimeFormatter HORA_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
 
     private final int puerto;
     private final List<ManejadorCliente> clientes = new CopyOnWriteArrayList<>();
@@ -30,6 +35,9 @@ public class ServidorTCP {
     private final GestorPartida gestorPartida;
     private ServerSocket serverSocket;
     private volatile boolean activo;
+
+    private volatile Runnable alActualizarEstado;
+    private volatile Consumer<String> alRegistrarEvento;
 
     public ServidorTCP(int puerto) {
         this(puerto, new UsuarioDAO(), new GestorPartida());
@@ -41,18 +49,61 @@ public class ServidorTCP {
         this.gestorPartida = gestorPartida;
     }
 
+    public void setAlActualizarEstado(Runnable callback) {
+        this.alActualizarEstado = callback;
+    }
+
+    public void setAlRegistrarEvento(Consumer<String> callback) {
+        this.alRegistrarEvento = callback;
+    }
+
+    private void notificarEstado() {
+        Runnable cb = this.alActualizarEstado;
+        if (cb != null) {
+            try {
+                cb.run();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void registrarEvento(String mensaje) {
+        String linea = "[" + LocalTime.now().format(HORA_FMT) + "] " + mensaje;
+        Consumer<String> cb = this.alRegistrarEvento;
+        if (cb != null) {
+            try {
+                cb.accept(linea);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     public void iniciar() {
         try {
             this.serverSocket = new ServerSocket(puerto);
             this.activo = true;
             System.out.println("Servidor Bingo TCP escuchando en puerto " + getPuertoLocal());
+            registrarEvento("Servidor TCP iniciado en el puerto " + getPuertoLocal());
+            notificarEstado();
+
             Thread hiloAceptacion = new Thread(() -> {
                 try {
                     while (activo) {
                         Socket socketCliente = serverSocket.accept();
-                        ManejadorCliente manejador = new ManejadorCliente(socketCliente, this);
-                        clientes.add(manejador);
-                        poolHilos.execute(manejador);
+                        try {
+                            ManejadorCliente manejador = new ManejadorCliente(socketCliente, this);
+                            clientes.add(manejador);
+                            registrarEvento("Nueva conexión TCP desde " + manejador.getDireccionRemota());
+                            notificarEstado();
+                            poolHilos.execute(manejador);
+                        } catch (IOException ex) {
+                            try {
+                                socketCliente.close();
+                            } catch (IOException ignored) {}
+                            if (activo) {
+                                System.err.println("Error inicializando cliente: " + ex.getMessage());
+                            }
+                        }
                     }
                 } catch (IOException e) {
                     if (activo) System.err.println("Error en ServidorTCP: " + e.getMessage());
@@ -62,6 +113,7 @@ public class ServidorTCP {
             hiloAceptacion.start();
         } catch (IOException e) {
             System.err.println("No se pudo iniciar ServidorTCP en puerto " + puerto + ": " + e.getMessage());
+            throw new IllegalStateException("No se pudo iniciar el servidor en el puerto " + puerto + ": " + e.getMessage(), e);
         }
     }
 
@@ -91,6 +143,10 @@ public class ServidorTCP {
                 creados++;
             }
         }
+        if (creados > 0) {
+            registrarEvento("Se crearon " + creados + " jugador(es) por defecto.");
+            notificarEstado();
+        }
         return creados;
     }
 
@@ -107,6 +163,7 @@ public class ServidorTCP {
         Usuario usuario = usuarioDAO.validarLogin(id, passwordPlano);
         if (usuario == null) {
             cliente.enviar(Mensaje.crear(TipoMensaje.LOGIN_ERROR, "Usuario o contraseña incorrectos"));
+            registrarEvento("Intento fallido de login para ID '" + id + "' desde " + cliente.getDireccionRemota());
             return;
         }
 
@@ -120,6 +177,8 @@ public class ServidorTCP {
 
         cliente.setUsuarioAutenticado(usuario);
         cliente.enviar(Mensaje.crear(TipoMensaje.LOGIN_OK, usuario));
+        registrarEvento("Jugador conectado: " + usuario.getNombre() + " (" + usuario.getId() + ")");
+        notificarEstado();
     }
 
     public synchronized void procesarCompraCartones(ManejadorCliente cliente, int cantidad) {
@@ -164,6 +223,10 @@ public class ServidorTCP {
         } else {
             cliente.enviar(Mensaje.crear(TipoMensaje.CARTONES_ASIGNADOS, nuevosCartones));
         }
+
+        registrarEvento(usuario.getNombre() + " compró " + cantidad + " cartón(es) por $"
+                + String.format("%.2f", costoTotal) + " (Pozo: $" + String.format("%.2f", gestorPartida.getPozoAcumulado()) + ")");
+        notificarEstado();
     }
 
     public synchronized void procesarCantoBingo(ManejadorCliente cliente, String serial) {
@@ -202,6 +265,7 @@ public class ServidorTCP {
         if (!esValido) {
             cliente.enviar(Mensaje.crear(TipoMensaje.BINGO_INVALIDO,
                     "El cartón " + serial + " no cumple la modalidad " + gestorPartida.getModalidadActiva().name()));
+            registrarEvento("Canto de BINGO inválido de " + usuario.getNombre() + " (cartón " + serial + ")");
             return;
         }
 
@@ -225,6 +289,10 @@ public class ServidorTCP {
         infoGanador.addProperty("premio", premio);
         infoGanador.addProperty("modalidad", gestorPartida.getModalidadActiva().name());
         broadcast(Mensaje.crear(TipoMensaje.GANADOR, infoGanador));
+
+        registrarEvento("¡GANADOR! " + usuario.getNombre() + " (" + usuario.getId()
+                + ") ganó $" + String.format("%.2f", premio) + " con cartón " + serial);
+        notificarEstado();
     }
 
     public synchronized void iniciarPartida(TipoJuego modalidad) {
@@ -235,17 +303,73 @@ public class ServidorTCP {
         JsonObject datos = new JsonObject();
         datos.addProperty("modalidad", modalidad.name());
         broadcast(Mensaje.crear(TipoMensaje.INICIO_JUEGO, datos));
+        registrarEvento("Partida iniciada - Modalidad: " + modalidad.getDescripcion());
+        notificarEstado();
     }
 
     public synchronized int sacarYEnviarBolita() {
+        boolean estabaEnCurso = gestorPartida.isPartidaEnCurso();
         int numero = gestorPartida.sacarSiguienteBolita();
         if (numero != -1) {
+            int turno = gestorPartida.getHistorialOrdenado().size();
             JsonObject datos = new JsonObject();
-            datos.addProperty("turno", gestorPartida.getHistorialOrdenado().size());
+            datos.addProperty("turno", turno);
             datos.addProperty("numero", numero);
             broadcast(Mensaje.crear(TipoMensaje.BOLITA, datos));
+            registrarEvento("Turno #" + turno + ": salió la bolita " + ValidadorCarton.formatearBolita(numero));
+            notificarEstado();
+        } else if (estabaEnCurso) {
+            gestorPartida.finalizarPartida();
+            broadcast(Mensaje.crear(TipoMensaje.ERROR, "Se agotaron las 75 bolitas sin ganador. La partida ha finalizado."));
+            registrarEvento("Se agotaron las 75 bolitas sin ganador. Partida finalizada.");
+            notificarEstado();
         }
         return numero;
+    }
+
+    /**
+     * Reinicia la ronda actual: finaliza la partida si estaba activa y limpia los cartones vendidos.
+     */
+    public synchronized void reiniciarRonda() {
+        if (gestorPartida.isPartidaEnCurso()) {
+            gestorPartida.finalizarPartida();
+        }
+        gestorPartida.limpiarCartones();
+        registrarEvento("Nueva ronda lista: cartones y pozo reiniciados.");
+        notificarEstado();
+    }
+
+    /**
+     * Devuelve la lista de usuarios actualmente autenticados y conectados.
+     */
+    public List<Usuario> getUsuariosConectados() {
+        List<Usuario> lista = new ArrayList<>();
+        for (ManejadorCliente cliente : clientes) {
+            Usuario u = cliente.getUsuarioAutenticado();
+            if (u != null) {
+                lista.add(u);
+            }
+        }
+        return lista;
+    }
+
+    /**
+     * Si el usuario está conectado, actualiza su saldo en memoria y le envía ACTUALIZAR_SALDO.
+     */
+    public boolean notificarSaldoUsuario(String idUsuario, double nuevoSaldo) {
+        if (idUsuario == null) return false;
+        for (ManejadorCliente cliente : clientes) {
+            Usuario u = cliente.getUsuarioAutenticado();
+            if (u != null && idUsuario.equals(u.getId())) {
+                u.setSaldo(nuevoSaldo);
+                cliente.enviar(Mensaje.crear(TipoMensaje.ACTUALIZAR_SALDO, nuevoSaldo));
+                registrarEvento("Saldo actualizado para " + u.getNombre() + ": $" + String.format("%.2f", nuevoSaldo));
+                notificarEstado();
+                return true;
+            }
+        }
+        notificarEstado();
+        return false;
     }
 
     public void broadcast(Mensaje mensaje) {
@@ -255,7 +379,19 @@ public class ServidorTCP {
     }
 
     public void removerCliente(ManejadorCliente cliente) {
-        clientes.remove(cliente);
+        if (clientes.remove(cliente)) {
+            Usuario u = cliente.getUsuarioAutenticado();
+            if (u != null) {
+                registrarEvento("Jugador desconectado: " + u.getNombre() + " (" + u.getId() + ")");
+            } else {
+                registrarEvento("Conexión TCP cerrada: " + cliente.getDireccionRemota());
+            }
+            notificarEstado();
+        }
+    }
+
+    public boolean isActivo() {
+        return activo;
     }
 
     public int getPuertoLocal() {
@@ -277,6 +413,7 @@ public class ServidorTCP {
     public void detener() {
         activo = false;
         clientes.forEach(ManejadorCliente::cerrar);
+        clientes.clear();
         poolHilos.shutdownNow();
         try {
             if (serverSocket != null) serverSocket.close();

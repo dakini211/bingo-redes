@@ -16,21 +16,20 @@ import java.nio.charset.StandardCharsets;
 public class ManejadorCliente implements Runnable {
     private final Socket socket;
     private final ServidorTCP servidor;
-    private PrintWriter salida;
-    private BufferedReader entrada;
+    private final PrintWriter salida;
+    private final BufferedReader entrada;
     private volatile Usuario usuarioAutenticado;
 
-    public ManejadorCliente(Socket socket, ServidorTCP servidor) {
+    public ManejadorCliente(Socket socket, ServidorTCP servidor) throws IOException {
         this.socket = socket;
         this.servidor = servidor;
+        this.salida = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
+        this.entrada = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
     }
 
     @Override
     public void run() {
         try {
-            entrada = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
-            salida = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
-
             String linea;
             while ((linea = entrada.readLine()) != null) {
                 try {
@@ -106,6 +105,12 @@ public class ManejadorCliente implements Runnable {
         return null;
     }
 
+    public String getDireccionRemota() {
+        return socket != null && socket.getInetAddress() != null
+                ? socket.getInetAddress().getHostAddress()
+                : "desconocida";
+    }
+
     public Usuario getUsuarioAutenticado() {
         return usuarioAutenticado;
     }
@@ -115,7 +120,7 @@ public class ManejadorCliente implements Runnable {
     }
 
     public synchronized void enviar(Mensaje mensaje) {
-        if (salida != null) {
+        if (salida != null && !socket.isClosed()) {
             salida.println(mensaje.aJson());
         }
     }

@@ -1,5 +1,6 @@
 package com.bingo.servidor;
 
+import com.bingo.comun.logica.ValidadorCarton;
 import com.bingo.comun.modelo.Carton;
 import com.bingo.comun.modelo.TipoJuego;
 import com.bingo.comun.modelo.Usuario;
@@ -116,5 +117,38 @@ class LogicaYBaseDatosTest {
             }
         }
         assertTrue(ValidadorBingo.esGanador(carton, todas, TipoJuego.CARTON_LLENO));
+    }
+
+    @Test
+    void validadorCartonCalculaFaltantesYDaoAjustaEliminaYActualizaPassword() {
+        int[][] matriz = {
+                {1, 16, 31, 46, 61},
+                {2, 17, 32, 47, 62},
+                {3, 18, 0,  48, 63},
+                {4, 19, 34, 49, 64},
+                {5, 20, 35, 50, 65}
+        };
+        Carton carton = new Carton("FALT1234", matriz);
+
+        assertEquals(4, ValidadorCarton.faltantesParaGanar(carton, Set.of(), TipoJuego.CUATRO_ESQUINAS));
+        assertEquals(1, ValidadorCarton.faltantesParaGanar(carton, Set.of(1, 61, 5), TipoJuego.CUATRO_ESQUINAS));
+        assertEquals(0, ValidadorCarton.faltantesParaGanar(carton, Set.of(1, 61, 5, 65), TipoJuego.CUATRO_ESQUINAS));
+        assertEquals(1, ValidadorCarton.faltantesParaGanar(carton, Set.of(3, 18, 48), TipoJuego.LINEA_HORIZONTAL));
+
+        // DAO: ajustarSaldo, actualizarPassword, eliminarUsuario
+        Usuario u = new Usuario("u2", "Carlos", "0412", 40.0, false);
+        assertTrue(usuarioDAO.registrarUsuario(u, "vieja"));
+        assertTrue(usuarioDAO.ajustarSaldo("u2", 25.0));
+        assertEquals(65.0, usuarioDAO.obtenerPorId("u2").getSaldo(), 0.001);
+        assertTrue(usuarioDAO.ajustarSaldo("u2", -65.0));
+        assertEquals(0.0, usuarioDAO.obtenerPorId("u2").getSaldo(), 0.001);
+        assertFalse(usuarioDAO.ajustarSaldo("u2", -1.0)); // No permite saldo negativo
+
+        assertTrue(usuarioDAO.actualizarPassword("u2", "nueva123"));
+        assertNull(usuarioDAO.validarLogin("u2", "vieja"));
+        assertNotNull(usuarioDAO.validarLogin("u2", "nueva123"));
+
+        assertTrue(usuarioDAO.eliminarUsuario("u2"));
+        assertNull(usuarioDAO.obtenerPorId("u2"));
     }
 }

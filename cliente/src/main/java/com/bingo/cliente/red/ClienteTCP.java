@@ -13,21 +13,30 @@ import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
 
 public class ClienteTCP {
-    private Socket socket;
+    private volatile Socket socket;
     private PrintWriter salida;
     private BufferedReader entrada;
     private Consumer<Mensaje> alRecibirMensaje;
+    private volatile Runnable alDesconectar;
 
-    public void conectar(String ip, int puerto, Consumer<Mensaje> alRecibirMensaje) throws IOException {
+    public void setAlDesconectar(Runnable alDesconectar) {
+        this.alDesconectar = alDesconectar;
+    }
+
+    public synchronized void conectar(String ip, int puerto, Consumer<Mensaje> alRecibirMensaje) throws IOException {
+        cerrarSocketActualSinNotificar();
+
         this.alRecibirMensaje = alRecibirMensaje;
-        this.socket = new Socket(ip, puerto);
-        this.salida = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
-        this.entrada = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+        Socket nuevoSocket = new Socket(ip, puerto);
+        this.socket = nuevoSocket;
+        this.salida = new PrintWriter(new OutputStreamWriter(nuevoSocket.getOutputStream(), StandardCharsets.UTF_8), true);
+        this.entrada = new BufferedReader(new InputStreamReader(nuevoSocket.getInputStream(), StandardCharsets.UTF_8));
 
+        BufferedReader lectorLocal = this.entrada;
         Thread hiloEscucha = new Thread(() -> {
             try {
                 String linea;
-                while ((linea = entrada.readLine()) != null) {
+                while ((linea = lectorLocal.readLine()) != null) {
                     try {
                         Mensaje msg = Mensaje.desdeJson(linea);
                         if (msg != null && this.alRecibirMensaje != null) {
@@ -39,10 +48,45 @@ public class ClienteTCP {
                 }
             } catch (IOException e) {
                 System.out.println("Desconectado del servidor.");
+            } finally {
+                manejarFinDeConexion(nuevoSocket);
             }
         }, "Hilo-ClienteTCP");
         hiloEscucha.setDaemon(true);
         hiloEscucha.start();
+    }
+
+    private void manejarFinDeConexion(Socket socketFinalizado) {
+        boolean eraActivo;
+        synchronized (this) {
+            eraActivo = (this.socket == socketFinalizado);
+            if (eraActivo) {
+                this.socket = null;
+                this.salida = null;
+                this.entrada = null;
+            }
+        }
+        try {
+            if (!socketFinalizado.isClosed()) {
+                socketFinalizado.close();
+            }
+        } catch (IOException ignored) {}
+
+        if (eraActivo) {
+            notificarDesconexion();
+        }
+    }
+
+    private void cerrarSocketActualSinNotificar() {
+        Socket anterior = this.socket;
+        this.socket = null;
+        this.salida = null;
+        this.entrada = null;
+        if (anterior != null && !anterior.isClosed()) {
+            try {
+                anterior.close();
+            } catch (IOException ignored) {}
+        }
     }
 
     private void entregarMensaje(Mensaje msg) {
@@ -50,6 +94,16 @@ public class ClienteTCP {
             Platform.runLater(() -> this.alRecibirMensaje.accept(msg));
         } catch (IllegalStateException toolkitNoIniciado) {
             this.alRecibirMensaje.accept(msg);
+        }
+    }
+
+    private void notificarDesconexion() {
+        Runnable cb = this.alDesconectar;
+        if (cb == null) return;
+        try {
+            Platform.runLater(cb);
+        } catch (IllegalStateException toolkitNoIniciado) {
+            cb.run();
         }
     }
 
@@ -73,7 +127,8 @@ public class ClienteTCP {
     }
 
     public boolean isConectado() {
-        return socket != null && socket.isConnected() && !socket.isClosed();
+        Socket s = this.socket;
+        return s != null && s.isConnected() && !s.isClosed();
     }
 
     public synchronized void enviar(Mensaje mensaje) {
@@ -82,9 +137,7 @@ public class ClienteTCP {
         }
     }
 
-    public void desconectar() {
-        try {
-            if (socket != null && !socket.isClosed()) socket.close();
-        } catch (IOException ignored) {}
+    public synchronized void desconectar() {
+        cerrarSocketActualSinNotificar();
     }
 }

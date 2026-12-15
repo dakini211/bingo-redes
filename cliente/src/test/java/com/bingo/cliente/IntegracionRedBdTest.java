@@ -42,6 +42,8 @@ class IntegracionRedBdTest {
 
         servidor = new ServidorTCP(0);
         servidor.inicializarUsuariosPorDefecto();
+        servidor.getUsuarioDAO().registrarUsuario(new Usuario("jugador01", "Jugador 1", "0414-0000001", 100.0, false), "clave123");
+        servidor.getUsuarioDAO().registrarUsuario(new Usuario("jugador02", "Jugador 2", "0414-0000002", 100.0, false), "clave123");
         servidor.iniciar();
         puerto = servidor.getPuertoLocal();
         usuarioDAO = servidor.getUsuarioDAO();

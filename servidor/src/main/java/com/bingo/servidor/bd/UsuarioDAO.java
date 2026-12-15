@@ -176,6 +176,77 @@ public class UsuarioDAO {
         }
     }
 
+    /**
+     * Elimina un usuario de la base de datos por su identificador.
+     *
+     * @param id identificador del usuario a eliminar.
+     * @return true si se eliminó el registro.
+     */
+    public boolean eliminarUsuario(String id) {
+        if (id == null || id.isBlank()) return false;
+        String sql = "DELETE FROM usuarios WHERE id = ?";
+        try (Connection conn = ConexionSQLite.getConexion();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, id);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            System.err.println("Error al eliminar usuario: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Ajusta el saldo de un usuario de forma atómica en SQLite.
+     * Si delta es negativo, garantiza que el saldo resultante no sea menor a cero.
+     *
+     * @param idUsuario identificador del usuario.
+     * @param delta     monto a sumar (positivo) o restar (negativo).
+     * @return true si el ajuste se realizó exitosamente.
+     */
+    public boolean ajustarSaldo(String idUsuario, double delta) {
+        if (idUsuario == null || idUsuario.isBlank() || Double.isNaN(delta) || Double.isInfinite(delta)) {
+            return false;
+        }
+        String sql = delta < 0
+                ? "UPDATE usuarios SET saldo = saldo + ? WHERE id = ? AND saldo + ? >= 0"
+                : "UPDATE usuarios SET saldo = saldo + ? WHERE id = ?";
+        try (Connection conn = ConexionSQLite.getConexion();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setDouble(1, delta);
+            ps.setString(2, idUsuario);
+            if (delta < 0) {
+                ps.setDouble(3, delta);
+            }
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            System.err.println("Error al ajustar saldo: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Actualiza la contraseña de un usuario aplicando hash SHA-256.
+     *
+     * @param idUsuario          identificador del usuario.
+     * @param nuevaPasswordPlano nueva contraseña en texto plano.
+     * @return true si la contraseña fue actualizada.
+     */
+    public boolean actualizarPassword(String idUsuario, String nuevaPasswordPlano) {
+        if (idUsuario == null || idUsuario.isBlank() || nuevaPasswordPlano == null || nuevaPasswordPlano.isBlank()) {
+            return false;
+        }
+        String sql = "UPDATE usuarios SET password = ? WHERE id = ?";
+        try (Connection conn = ConexionSQLite.getConexion();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, hashPassword(nuevaPasswordPlano));
+            ps.setString(2, idUsuario);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            System.err.println("Error al actualizar contraseña: " + e.getMessage());
+            return false;
+        }
+    }
+
     private Usuario mapearUsuario(ResultSet rs) throws SQLException {
         return new Usuario(
                 rs.getString("id"),
