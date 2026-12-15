@@ -25,6 +25,17 @@ class Usuario:
     saldo: float = 0.0
     es_admin: bool = False
 
+    @classmethod
+    def desde_dict(cls, datos: dict) -> "Usuario":
+        """Construye un Usuario a partir de un diccionario deserializado."""
+        return cls(
+            id=str(datos["id"]),
+            nombre=str(datos.get("nombre", "")),
+            telefono=str(datos.get("telefono", "")),
+            saldo=float(datos.get("saldo", 0.0)),
+            es_admin=bool(datos.get("es_admin", False)),
+        )
+
 
 @dataclass
 class Carton:
@@ -37,3 +48,14 @@ class Carton:
     def __post_init__(self) -> None:
         self.marcados = [[False for _ in range(5)] for _ in range(5)]
         self.marcados[2][2] = True  # El centro siempre inicia marcado
+
+    @classmethod
+    def desde_dict(cls, datos: dict) -> "Carton":
+        """Construye un Carton a partir de un diccionario deserializado."""
+        numeros = [[int(v) for v in fila] for fila in datos["numeros"]]
+        carton = cls(serial=str(datos["serial"]), numeros=numeros)
+        marcados = datos.get("marcados")
+        if marcados and len(marcados) == 5:
+            carton.marcados = [[bool(v) for v in fila] for fila in marcados]
+            carton.marcados[2][2] = True
+        return carton

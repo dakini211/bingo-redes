@@ -100,6 +100,39 @@ class UsuarioDAO:
             conn.commit()
             return cursor.rowcount > 0
 
+    def eliminar_usuario(self, id_usuario: str) -> bool:
+        """Elimina un usuario por su identificador."""
+        sql = "DELETE FROM usuarios WHERE id = ?"
+        conn = ConexionSQLite.get_conexion()
+        with ConexionSQLite._lock:
+            cursor = conn.execute(sql, (id_usuario,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def actualizar_password(self, id_usuario: str, password_plano: str) -> bool:
+        """Actualiza la contraseña hasheada de un usuario existente."""
+        if not password_plano:
+            return False
+        sql = "UPDATE usuarios SET password = ? WHERE id = ?"
+        conn = ConexionSQLite.get_conexion()
+        with ConexionSQLite._lock:
+            cursor = conn.execute(sql, (self._hash_password(password_plano), id_usuario))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def ajustar_saldo(self, id_usuario: str, delta: float) -> bool:
+        """Ajusta el saldo de forma atómica evitando que quede negativo en cobros."""
+        conn = ConexionSQLite.get_conexion()
+        with ConexionSQLite._lock:
+            if delta < 0:
+                sql = "UPDATE usuarios SET saldo = saldo + ? WHERE id = ? AND saldo + ? >= 0"
+                cursor = conn.execute(sql, (delta, id_usuario, delta))
+            else:
+                sql = "UPDATE usuarios SET saldo = saldo + ? WHERE id = ?"
+                cursor = conn.execute(sql, (delta, id_usuario))
+            conn.commit()
+            return cursor.rowcount > 0
+
     @staticmethod
     def _mapear_usuario(row: sqlite3.Row) -> Usuario:
         return Usuario(

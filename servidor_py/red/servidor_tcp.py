@@ -70,6 +70,47 @@ class ServidorTCP:
         self._sesiones: Dict[str, SesionCliente] = {}  # id_usuario -> SesionCliente
         self._duenos_carton: Dict[str, str] = {}       # serial -> id_usuario
 
+    def inicializar_admin_por_defecto(self) -> None:
+        """Crea el superusuario admin/admin123 si no existe ningún administrador en BD."""
+        usuarios = self.dao.listar_usuarios()
+        if not any(u.es_admin for u in usuarios):
+            admin = Usuario(
+                id="admin",
+                nombre="Administrador",
+                telefono="",
+                saldo=0.0,
+                es_admin=True,
+            )
+            self.dao.registrar_usuario(admin, "admin123")
+
+    def contar_cartones_usuario(self, id_usuario: str) -> int:
+        """Devuelve la cantidad de cartones asignados al usuario en la ronda actual."""
+        with self._sesiones_lock:
+            return sum(1 for dueno in self._duenos_carton.values() if dueno == id_usuario)
+
+    def notificar_saldo_usuario(self, id_usuario: str, nuevo_saldo: float) -> bool:
+        """Actualiza el saldo en caché y envía ACTUALIZAR_SALDO si el jugador está conectado."""
+        with self._sesiones_lock:
+            sesion = self._sesiones.get(id_usuario)
+            if sesion is None or sesion.usuario is None:
+                return False
+            sesion.usuario.saldo = float(nuevo_saldo)
+        enviado = sesion.enviar(
+            Mensaje.crear(TipoMensaje.ACTUALIZAR_SALDO, {"saldo": float(nuevo_saldo)})
+        )
+        self._on_clientes_cambio()
+        return enviado
+
+    def reiniciar_ronda(self) -> None:
+        """Finaliza la partida si sigue activa, limpia cartones y reinicia la ronda."""
+        if self.gestor.is_partida_en_curso():
+            self.gestor.finalizar_partida()
+        self.gestor.limpiar_cartones()
+        with self._sesiones_lock:
+            self._duenos_carton.clear()
+        self._on_log("Nueva ronda preparada. Cartones reiniciados.")
+        self._on_clientes_cambio()
+
     def iniciar(self) -> None:
         """Abre el socket TCP en 0.0.0.0 y comienza a aceptar clientes en un hilo daemon."""
         if self._ejecutando:
@@ -122,6 +163,11 @@ class ServidorTCP:
                     {"numero": bolita, "historial": self.gestor.get_historial_ordenado()},
                 )
             )
+        elif self.gestor.is_partida_en_curso():
+            self.gestor.finalizar_partida()
+            mensaje_fin = "Se agotaron las 75 bolitas sin ganador. La partida ha finalizado."
+            self._on_log(mensaje_fin)
+            self.broadcast(Mensaje.crear(TipoMensaje.ERROR, {"mensaje": mensaje_fin}))
         return bolita
 
     def broadcast(self, mensaje: Mensaje) -> None:
@@ -216,8 +262,18 @@ class ServidorTCP:
             sesion.enviar(Mensaje.crear(TipoMensaje.ERROR, {"mensaje": "Solo puede comprar entre 1 y 4 cartones"}))
             return
 
-        costo_total = cantidad * self.precio_carton
         assert sesion.usuario is not None
+        actuales = self.contar_cartones_usuario(sesion.usuario.id)
+        if actuales + cantidad > 4:
+            sesion.enviar(
+                Mensaje.crear(
+                    TipoMensaje.ERROR,
+                    {"mensaje": f"Límite máximo de 4 cartones por ronda (ya posee {actuales})."},
+                )
+            )
+            return
+
+        costo_total = cantidad * self.precio_carton
         if not self.dao.cobrar_cartones(sesion.usuario.id, costo_total):
             sesion.enviar(Mensaje.crear(TipoMensaje.ERROR, {"mensaje": "Saldo insuficiente para comprar cartones"}))
             return
@@ -235,6 +291,7 @@ class ServidorTCP:
             cartones.append(carton)
 
         self._on_log(f"{sesion.usuario.id} compró {cantidad} cartón(es)")
+        self._on_clientes_cambio()
         sesion.enviar(Mensaje.crear(TipoMensaje.CARTONES_ASIGNADOS, cartones))
         sesion.enviar(Mensaje.crear(TipoMensaje.ACTUALIZAR_SALDO, {"saldo": sesion.usuario.saldo}))
 
@@ -282,6 +339,7 @@ class ServidorTCP:
             "premio": self.premio_partida,
         }
         self._on_log(f"¡GANADOR! {sesion.usuario.nombre} ({serial}) +${self.premio_partida}")
+        self._on_clientes_cambio()
         sesion.enviar(Mensaje.crear(TipoMensaje.ACTUALIZAR_SALDO, {"saldo": sesion.usuario.saldo}))
         self.broadcast(Mensaje.crear(TipoMensaje.GANADOR, info_ganador))
         self._on_ganador(info_ganador)
