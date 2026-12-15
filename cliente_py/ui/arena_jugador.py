@@ -37,6 +37,8 @@ class ArenaJugador(ctk.CTkFrame):
         self._partida_en_curso: bool = False
         self._bingo_cantado: bool = False
         self._tiene_carton_ganador: bool = False
+        self._precio_carton: float = 10.0
+        self._premio_partida: float = 100.0
 
         # Temporizadores de 10 segundos
         self._pendientes_automarcado: Dict[int, float] = {}
@@ -130,7 +132,7 @@ class ArenaJugador(ctk.CTkFrame):
 
         # Cuerpo principal: cartones a la izquierda, biombo y tablero a la derecha
         cuerpo = ctk.CTkFrame(self, fg_color=tema.BG_ROOT)
-        cuerpo.pack(fill="both", expand=True, padx=16, pady=12)
+        cuerpo.pack(fill="both", expand=True, padx=14, pady=8)
         cuerpo.grid_columnconfigure(0, weight=7)
         cuerpo.grid_columnconfigure(1, weight=3)
         cuerpo.grid_rowconfigure(0, weight=1)
@@ -183,13 +185,24 @@ class ArenaJugador(ctk.CTkFrame):
         )
         barra_compra.grid(row=0, column=0, sticky="ew", pady=(0, 10))
 
+        izq_compra = ctk.CTkFrame(barra_compra, fg_color="transparent")
+        izq_compra.pack(side="left", padx=14, pady=6)
+
         self._lbl_conteo_cartones = ctk.CTkLabel(
-            barra_compra,
+            izq_compra,
             text="CARTONES ACTIVOS: 0 / 4",
             font=tema.fuente(11, negrita=True, mono=True),
             text_color=tema.TEXT_SECONDARY,
         )
-        self._lbl_conteo_cartones.pack(side="left", padx=14, pady=10)
+        self._lbl_conteo_cartones.pack(anchor="w")
+
+        self._lbl_info_economica = ctk.CTkLabel(
+            izq_compra,
+            text=f"Precio cartón: ${self._precio_carton:.2f}  |  Premio: ${self._premio_partida:.2f}",
+            font=tema.fuente(10, mono=True),
+            text_color=tema.ACCENT_GOLD,
+        )
+        self._lbl_info_economica.pack(anchor="w")
 
         cont_der = ctk.CTkFrame(barra_compra, fg_color="transparent")
         cont_der.pack(side="right", padx=12, pady=8)
@@ -232,9 +245,10 @@ class ArenaJugador(ctk.CTkFrame):
         )
         self._btn_comprar.pack(side="left")
 
-        # Avisos de temporizadores de 10 segundos
-        self._zona_timers = ctk.CTkFrame(col_izq, fg_color="transparent")
+        # Avisos de temporizadores de 10 segundos (altura fija para evitar saltos en los cartones)
+        self._zona_timers = ctk.CTkFrame(col_izq, fg_color="transparent", height=58)
         self._zona_timers.grid(row=1, column=0, sticky="ew")
+        self._zona_timers.pack_propagate(False)
 
         # Aviso de auto-marcado
         self._frame_automark = ctk.CTkFrame(
@@ -524,7 +538,20 @@ class ArenaJugador(ctk.CTkFrame):
         if not self._partida_en_curso or not self._cartones:
             return
         ganadores = self._refrescar_todos_cartones()
-        serial = ganadores[0] if ganadores else (self._serial_autobingo or self._cartones[0].serial)
+        if ganadores:
+            serial = ganadores[0]
+        elif self._serial_autobingo:
+            serial = self._serial_autobingo
+        elif self._modalidad is not None:
+            mejor = min(
+                self._cartones,
+                key=lambda c: ValidadorCarton.faltantes_para_ganar(
+                    c, self._bolitas_cantadas, self._modalidad, solo_marcados=True
+                ),
+            )
+            serial = mejor.serial
+        else:
+            serial = self._cartones[0].serial
         self._enviar_canto_bingo(serial)
 
     def _enviar_canto_bingo(self, serial: str) -> None:
@@ -641,7 +668,7 @@ class ArenaJugador(ctk.CTkFrame):
         else:
             self._ocultar_banner_autobingo()
 
-        self._after_tick_id = self.after(100, self._procesar_temporizadores)
+        self._after_tick_id = self.after(250, self._procesar_temporizadores)
 
     def _ocultar_banner_automark(self) -> None:
         if self._frame_automark.winfo_ismapped():
@@ -741,32 +768,51 @@ class ArenaJugador(ctk.CTkFrame):
         self._bingo_cantado = False
         self.mostrar_estado(f"Bingo rechazado: {mensaje}", es_error=True)
 
-    def manejar_error(self, mensaje: str) -> None:
-        if "agotaron las 75 bolitas" in mensaje.lower():
-            self._partida_en_curso = False
-            self._tiene_carton_ganador = False
-            self._pendientes_automarcado.clear()
-            self._serial_autobingo = None
-            self._deadline_autobingo = None
-            self._cartones.clear()
-            self._renderizar_cartones()
-            self._actualizar_controles_compra()
-        self.mostrar_estado(mensaje, es_error=True)
+    def manejar_config_partida(self, datos: dict) -> None:
+        self._precio_carton = float(datos.get("precio_carton", self._precio_carton))
+        self._premio_partida = float(datos.get("premio_partida", self._premio_partida))
+        self._lbl_info_economica.configure(
+            text=f"Precio cartón: ${self._precio_carton:.2f}  |  Premio: ${self._premio_partida:.2f}"
+        )
 
-    def manejar_ganador(self, datos: dict) -> None:
+    def _reiniciar_estado_visual_ronda(self) -> None:
         self._partida_en_curso = False
         self._bingo_cantado = False
         self._tiene_carton_ganador = False
+        self._modalidad = None
+        self._historial.clear()
+        self._bolitas_cantadas.clear()
         self._pendientes_automarcado.clear()
         self._serial_autobingo = None
         self._deadline_autobingo = None
         self._ocultar_banner_automark()
         self._ocultar_banner_autobingo()
 
-        # Limpiar cartones para la siguiente ronda
+        self._icono_modalidad.actualizar(None)
+        self._lbl_kpi_modalidad.configure(text="EN ESPERA", text_color=tema.TEXT_SECONDARY)
+        self._bolita_hero.actualizar(None, resaltado=False)
+        self._lbl_bolita_actual.configure(text="--")
+        self._lbl_turno.configure(text="Turno 0 / 75")
+        for c in self._ultimas_bolitas:
+            c.actualizar(None, resaltado=False)
+        self._tablero.reiniciar()
+
         self._cartones.clear()
         self._renderizar_cartones()
         self._actualizar_controles_compra()
+
+    def manejar_nueva_ronda(self, datos: dict) -> None:
+        self.manejar_config_partida(datos)
+        self._reiniciar_estado_visual_ronda()
+        self.mostrar_estado("Nueva ronda abierta. Ya puedes comprar cartones.")
+
+    def manejar_error(self, mensaje: str) -> None:
+        if "agotaron las 75 bolitas" in mensaje.lower():
+            self._reiniciar_estado_visual_ronda()
+        self.mostrar_estado(mensaje, es_error=True)
+
+    def manejar_ganador(self, datos: dict) -> None:
+        self._reiniciar_estado_visual_ronda()
 
         nombre = datos.get("nombre", "Jugador")
         serial = datos.get("serial", "")

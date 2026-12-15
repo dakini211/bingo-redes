@@ -67,11 +67,12 @@ class ServidorTCP:
         self._server_socket: Optional[socket.socket] = None
         self._ejecutando = False
         self._sesiones_lock = threading.Lock()
+        self._bingo_lock = threading.Lock()
         self._sesiones: Dict[str, SesionCliente] = {}  # id_usuario -> SesionCliente
         self._duenos_carton: Dict[str, str] = {}       # serial -> id_usuario
 
     def inicializar_admin_por_defecto(self) -> None:
-        """Crea el superusuario admin/admin123 si no existe ningún administrador en BD."""
+        """Crea el superusuario admin/admin123 y 3 jugadores de prueba si no existen en BD."""
         usuarios = self.dao.listar_usuarios()
         if not any(u.es_admin for u in usuarios):
             admin = Usuario(
@@ -83,10 +84,57 @@ class ServidorTCP:
             )
             self.dao.registrar_usuario(admin, "admin123")
 
+        jugadores_defecto = [
+            Usuario(id="jugador1", nombre="Jugador 1", telefono="04140000001", saldo=100.0, es_admin=False),
+            Usuario(id="jugador2", nombre="Jugador 2", telefono="04140000002", saldo=100.0, es_admin=False),
+            Usuario(id="jugador3", nombre="Jugador 3", telefono="04140000003", saldo=100.0, es_admin=False),
+        ]
+        for jugador in jugadores_defecto:
+            if self.dao.obtener_por_id(jugador.id) is None:
+                self.dao.registrar_usuario(jugador, "1234")
+
     def contar_cartones_usuario(self, id_usuario: str) -> int:
         """Devuelve la cantidad de cartones asignados al usuario en la ronda actual."""
         with self._sesiones_lock:
             return sum(1 for dueno in self._duenos_carton.values() if dueno == id_usuario)
+
+    def total_cartones_vendidos(self) -> int:
+        """Devuelve el total de cartones vendidos en la ronda actual."""
+        with self._sesiones_lock:
+            return len(self._duenos_carton)
+
+    def obtener_cartones_usuario(self, id_usuario: str) -> list:
+        """Devuelve los objetos Carton asignados al usuario en la ronda actual."""
+        with self._sesiones_lock:
+            seriales = [s for s, dueno in self._duenos_carton.items() if dueno == id_usuario]
+        cartones = []
+        for serial in seriales:
+            c = self.gestor.obtener_carton_por_serial(serial)
+            if c is not None:
+                cartones.append(c)
+        return cartones
+
+    def notificar_config_partida(self) -> None:
+        """Difunde precio por cartón y premio actual a todos los clientes conectados."""
+        self.broadcast(
+            Mensaje.crear(
+                TipoMensaje.CONFIG_PARTIDA,
+                {
+                    "precio_carton": float(self.precio_carton),
+                    "premio_partida": float(self.premio_partida),
+                },
+            )
+        )
+
+    def desconectar_usuario(self, id_usuario: str, motivo: str = "Sesión cerrada por el administrador") -> bool:
+        """Desconecta activamente la sesión TCP de un usuario si está conectado."""
+        with self._sesiones_lock:
+            sesion = self._sesiones.get(id_usuario)
+        if sesion is None:
+            return False
+        sesion.enviar(Mensaje.crear(TipoMensaje.ERROR, {"mensaje": motivo}))
+        sesion.cerrar()
+        return True
 
     def notificar_saldo_usuario(self, id_usuario: str, nuevo_saldo: float) -> bool:
         """Actualiza el saldo en caché y envía ACTUALIZAR_SALDO si el jugador está conectado."""
@@ -110,6 +158,15 @@ class ServidorTCP:
             self._duenos_carton.clear()
         self._on_log("Nueva ronda preparada. Cartones reiniciados.")
         self._on_clientes_cambio()
+        self.broadcast(
+            Mensaje.crear(
+                TipoMensaje.NUEVA_RONDA,
+                {
+                    "precio_carton": float(self.precio_carton),
+                    "premio_partida": float(self.premio_partida),
+                },
+            )
+        )
 
     def iniciar(self) -> None:
         """Abre el socket TCP en 0.0.0.0 y comienza a aceptar clientes en un hilo daemon."""
@@ -240,6 +297,14 @@ class ServidorTCP:
         if usuario is None:
             sesion.enviar(Mensaje.crear(TipoMensaje.LOGIN_ERROR, {"mensaje": "ID o contraseña incorrectos"}))
             return
+        if usuario.es_admin:
+            sesion.enviar(
+                Mensaje.crear(
+                    TipoMensaje.LOGIN_ERROR,
+                    {"mensaje": "Las cuentas de administrador solo operan en la consola del servidor."},
+                )
+            )
+            return
 
         with self._sesiones_lock:
             if usuario.id in self._sesiones:
@@ -251,6 +316,37 @@ class ServidorTCP:
         self._on_log(f"Usuario conectado: {usuario.id} ({usuario.nombre})")
         self._on_clientes_cambio()
         sesion.enviar(Mensaje.crear(TipoMensaje.LOGIN_OK, usuario))
+        sesion.enviar(
+            Mensaje.crear(
+                TipoMensaje.CONFIG_PARTIDA,
+                {
+                    "precio_carton": float(self.precio_carton),
+                    "premio_partida": float(self.premio_partida),
+                },
+            )
+        )
+
+        # Re-sincronizar cartones o partida en curso al reconectar o entrar tarde
+        cartones_previos = self.obtener_cartones_usuario(usuario.id)
+        if cartones_previos:
+            sesion.enviar(Mensaje.crear(TipoMensaje.CARTONES_ASIGNADOS, cartones_previos))
+
+        if self.gestor.is_partida_en_curso():
+            modalidad = self.gestor.get_modalidad_activa()
+            sesion.enviar(
+                Mensaje.crear(
+                    TipoMensaje.INICIO_JUEGO,
+                    {"modalidad": modalidad.name, "descripcion": modalidad.value},
+                )
+            )
+            historial = self.gestor.get_historial_ordenado()
+            if historial:
+                sesion.enviar(
+                    Mensaje.crear(
+                        TipoMensaje.BOLITA,
+                        {"numero": historial[-1], "historial": historial},
+                    )
+                )
 
     def _manejar_compra_cartones(self, sesion: SesionCliente, datos: dict) -> None:
         if self.gestor.is_partida_en_curso():
@@ -296,48 +392,54 @@ class ServidorTCP:
         sesion.enviar(Mensaje.crear(TipoMensaje.ACTUALIZAR_SALDO, {"saldo": sesion.usuario.saldo}))
 
     def _manejar_cantar_bingo(self, sesion: SesionCliente, datos: dict) -> None:
-        if not self.gestor.is_partida_en_curso():
-            sesion.enviar(Mensaje.crear(TipoMensaje.BINGO_INVALIDO, {"mensaje": "No hay partida en curso"}))
-            return
-
         serial = datos.get("serial", "")
         assert sesion.usuario is not None
 
-        with self._sesiones_lock:
-            dueno = self._duenos_carton.get(serial)
+        with self._bingo_lock:
+            if not self.gestor.is_partida_en_curso():
+                sesion.enviar(Mensaje.crear(TipoMensaje.BINGO_INVALIDO, {"mensaje": "No hay partida en curso"}))
+                return
 
-        if dueno != sesion.usuario.id:
-            sesion.enviar(Mensaje.crear(TipoMensaje.BINGO_INVALIDO, {"mensaje": "El cartón no pertenece al usuario"}))
-            return
+            with self._sesiones_lock:
+                dueno = self._duenos_carton.get(serial)
 
-        carton = self.gestor.obtener_carton_por_serial(serial)
-        if carton is None:
-            sesion.enviar(Mensaje.crear(TipoMensaje.BINGO_INVALIDO, {"mensaje": "Serial de cartón no encontrado"}))
-            return
+            if dueno != sesion.usuario.id:
+                sesion.enviar(Mensaje.crear(TipoMensaje.BINGO_INVALIDO, {"mensaje": "El cartón no pertenece al usuario"}))
+                return
 
-        es_valido = ValidadorBingo.es_ganador(
-            carton,
-            self.gestor.get_historial_bolitas(),
-            self.gestor.get_modalidad_activa(),
-        )
+            carton = self.gestor.obtener_carton_por_serial(serial)
+            if carton is None:
+                sesion.enviar(Mensaje.crear(TipoMensaje.BINGO_INVALIDO, {"mensaje": "Serial de cartón no encontrado"}))
+                return
 
-        if not es_valido:
-            self._on_log(f"Bingo inválido cantado por {sesion.usuario.id} (serial {serial})")
-            sesion.enviar(Mensaje.crear(TipoMensaje.BINGO_INVALIDO, {"mensaje": "El cartón aún no cumple la modalidad"}))
-            return
+            es_valido = ValidadorBingo.es_ganador(
+                carton,
+                self.gestor.get_historial_bolitas(),
+                self.gestor.get_modalidad_activa(),
+            )
 
-        self.gestor.finalizar_partida()
-        self.dao.acreditar_premio(sesion.usuario.id, self.premio_partida)
-        actualizado = self.dao.obtener_por_id(sesion.usuario.id)
-        if actualizado:
-            sesion.usuario = actualizado
+            if not es_valido:
+                self._on_log(f"Bingo inválido cantado por {sesion.usuario.id} (serial {serial})")
+                sesion.enviar(Mensaje.crear(TipoMensaje.BINGO_INVALIDO, {"mensaje": "El cartón aún no cumple la modalidad"}))
+                return
 
-        info_ganador = {
-            "id": sesion.usuario.id,
-            "nombre": sesion.usuario.nombre,
-            "serial": serial,
-            "premio": self.premio_partida,
-        }
+            self.gestor.finalizar_partida()
+            self.gestor.limpiar_cartones()
+            with self._sesiones_lock:
+                self._duenos_carton.clear()
+
+            self.dao.acreditar_premio(sesion.usuario.id, self.premio_partida)
+            actualizado = self.dao.obtener_por_id(sesion.usuario.id)
+            if actualizado:
+                sesion.usuario = actualizado
+
+            info_ganador = {
+                "id": sesion.usuario.id,
+                "nombre": sesion.usuario.nombre,
+                "serial": serial,
+                "premio": self.premio_partida,
+            }
+
         self._on_log(f"¡GANADOR! {sesion.usuario.nombre} ({serial}) +${self.premio_partida}")
         self._on_clientes_cambio()
         sesion.enviar(Mensaje.crear(TipoMensaje.ACTUALIZAR_SALDO, {"saldo": sesion.usuario.saldo}))

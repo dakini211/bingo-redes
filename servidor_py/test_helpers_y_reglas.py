@@ -55,6 +55,23 @@ class TestHelpersYReglasBingo(unittest.TestCase):
         self.assertTrue(
             ValidadorCarton.es_ganador(carton, esquinas_4, TipoJuego.CUATRO_ESQUINAS)
         )
+        # Con solo_marcados=True no cuenta como listo hasta marcar las casillas
+        self.assertEqual(
+            ValidadorCarton.faltantes_para_ganar(
+                carton, esquinas_4, TipoJuego.CUATRO_ESQUINAS, solo_marcados=True
+            ),
+            4,
+        )
+        carton.marcados[0][0] = True
+        carton.marcados[0][4] = True
+        carton.marcados[4][0] = True
+        carton.marcados[4][4] = True
+        self.assertEqual(
+            ValidadorCarton.faltantes_para_ganar(
+                carton, esquinas_4, TipoJuego.CUATRO_ESQUINAS, solo_marcados=True
+            ),
+            0,
+        )
 
     def test_desde_dict_usuario_y_carton(self) -> None:
         u = Usuario.desde_dict(
@@ -152,6 +169,85 @@ class TestHelpersYReglasBingo(unittest.TestCase):
             self.assertEqual(servidor.contar_cartones_usuario("p1"), 0)
         finally:
             cliente.desconectar()
+            servidor.detener()
+
+    def test_nueva_ronda_reconectar_y_bloqueo_admin_en_cliente(self) -> None:
+        self.dao.registrar_usuario(Usuario(id="p2", nombre="Lucia", saldo=100.0), "pass123")
+        servidor = ServidorTCP(host="127.0.0.1", puerto=0, precio_carton=10.0, premio_partida=50.0)
+        servidor.inicializar_admin_por_defecto()
+        servidor.iniciar()
+        puerto = servidor._server_socket.getsockname()[1]
+
+        # 1. Bloquear login de admin en el cliente
+        ev_admin_err = threading.Event()
+        cli_admin = ClienteTCP(
+            on_mensaje=lambda m: ev_admin_err.set() if m.tipo == TipoMensaje.LOGIN_ERROR else None
+        )
+        cli_admin.conectar("127.0.0.1", puerto)
+        try:
+            cli_admin.enviar_login("admin", "admin123")
+            self.assertTrue(ev_admin_err.wait(timeout=2.0))
+        finally:
+            cli_admin.desconectar()
+
+        # 2. Compra cartón, desconecta, inicia partida y reconecta sincronizando estado
+        ev_login1 = threading.Event()
+        ev_cartones1 = threading.Event()
+        cli1 = ClienteTCP(
+            on_mensaje=lambda m: (
+                ev_login1.set() if m.tipo == TipoMensaje.LOGIN_OK
+                else (ev_cartones1.set() if m.tipo == TipoMensaje.CARTONES_ASIGNADOS else None)
+            )
+        )
+        cli1.conectar("127.0.0.1", puerto)
+        cli1.enviar_login("p2", "pass123")
+        self.assertTrue(ev_login1.wait(timeout=2.0))
+        cli1.comprar_cartones(2)
+        self.assertTrue(ev_cartones1.wait(timeout=2.0))
+        cli1.desconectar()
+
+        # Esperar a que el servidor limpie la sesión anterior
+        for _ in range(30):
+            if not servidor.obtener_usuarios_conectados():
+                break
+            threading.Event().wait(0.05)
+        servidor.iniciar_partida(TipoJuego.LINEA_HORIZONTAL)
+        servidor.sacar_y_enviar_bolita()
+
+        ev_resync_login = threading.Event()
+        ev_resync_cartones = threading.Event()
+        ev_resync_inicio = threading.Event()
+        ev_resync_bolita = threading.Event()
+        ev_nueva_ronda = threading.Event()
+        errores_reconn = []
+
+        def on_msg_reconn(m: Mensaje) -> None:
+            if m.tipo == TipoMensaje.LOGIN_OK:
+                ev_resync_login.set()
+            elif m.tipo in (TipoMensaje.LOGIN_ERROR, TipoMensaje.ERROR):
+                errores_reconn.append((m.tipo.value, m.obtener_datos()))
+            elif m.tipo == TipoMensaje.CARTONES_ASIGNADOS:
+                ev_resync_cartones.set()
+            elif m.tipo == TipoMensaje.INICIO_JUEGO:
+                ev_resync_inicio.set()
+            elif m.tipo == TipoMensaje.BOLITA:
+                ev_resync_bolita.set()
+            elif m.tipo == TipoMensaje.NUEVA_RONDA:
+                ev_nueva_ronda.set()
+
+        cli2 = ClienteTCP(on_mensaje=on_msg_reconn)
+        cli2.conectar("127.0.0.1", puerto)
+        try:
+            cli2.enviar_login("p2", "pass123")
+            self.assertTrue(ev_resync_login.wait(timeout=2.0), f"Login falló: {errores_reconn}")
+            self.assertTrue(ev_resync_cartones.wait(timeout=2.0), f"Sin cartones: {errores_reconn}")
+            self.assertTrue(ev_resync_inicio.wait(timeout=2.0))
+            self.assertTrue(ev_resync_bolita.wait(timeout=2.0))
+
+            servidor.reiniciar_ronda()
+            self.assertTrue(ev_nueva_ronda.wait(timeout=2.0))
+        finally:
+            cli2.desconectar()
             servidor.detener()
 
 

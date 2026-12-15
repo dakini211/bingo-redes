@@ -28,49 +28,55 @@ class ValidadorCarton:
         carton: Optional[Carton],
         bolitas_cantadas: Optional[Set[int]],
         modalidad: Optional[TipoJuego],
+        solo_marcados: bool = False,
     ) -> int:
         """Calcula la cantidad mínima de casillas pendientes para completar la modalidad."""
         if carton is None or not carton.numeros or bolitas_cantadas is None or modalidad is None:
             return 25
 
         numeros = carton.numeros
+        marcados = carton.marcados
+
+        def ok(f: int, c: int) -> bool:
+            num = numeros[f][c]
+            if num == 0:
+                return True
+            if num not in bolitas_cantadas:
+                return False
+            return bool(marcados[f][c]) if solo_marcados else True
+
+        def faltantes_coords(coords: List[tuple[int, int]]) -> int:
+            return sum(1 for f, c in coords if not ok(f, c))
 
         if modalidad == TipoJuego.LINEA_HORIZONTAL:
             return min(
-                cls._contar_faltantes_grupo([numeros[f][c] for c in range(cls.TAMANO)], bolitas_cantadas)
+                faltantes_coords([(f, c) for c in range(cls.TAMANO)])
                 for f in range(cls.TAMANO)
             )
 
         if modalidad == TipoJuego.LINEA_VERTICAL:
             return min(
-                cls._contar_faltantes_grupo([numeros[f][c] for f in range(cls.TAMANO)], bolitas_cantadas)
+                faltantes_coords([(f, c) for f in range(cls.TAMANO)])
                 for c in range(cls.TAMANO)
             )
 
         if modalidad == TipoJuego.DIAGONAL:
-            principal = [numeros[i][i] for i in range(cls.TAMANO)]
-            secundaria = [numeros[i][cls.TAMANO - 1 - i] for i in range(cls.TAMANO)]
-            return min(
-                cls._contar_faltantes_grupo(principal, bolitas_cantadas),
-                cls._contar_faltantes_grupo(secundaria, bolitas_cantadas),
-            )
+            principal = [(i, i) for i in range(cls.TAMANO)]
+            secundaria = [(i, cls.TAMANO - 1 - i) for i in range(cls.TAMANO)]
+            return min(faltantes_coords(principal), faltantes_coords(secundaria))
 
         if modalidad == TipoJuego.CUATRO_ESQUINAS:
             esquinas = [
-                numeros[0][0],
-                numeros[0][cls.TAMANO - 1],
-                numeros[cls.TAMANO - 1][0],
-                numeros[cls.TAMANO - 1][cls.TAMANO - 1],
+                (0, 0),
+                (0, cls.TAMANO - 1),
+                (cls.TAMANO - 1, 0),
+                (cls.TAMANO - 1, cls.TAMANO - 1),
             ]
-            return cls._contar_faltantes_grupo(esquinas, bolitas_cantadas)
+            return faltantes_coords(esquinas)
 
         if modalidad == TipoJuego.CARTON_LLENO:
-            todas = [
-                numeros[f][c]
-                for f in range(cls.TAMANO)
-                for c in range(cls.TAMANO)
-            ]
-            return cls._contar_faltantes_grupo(todas, bolitas_cantadas)
+            todas = [(f, c) for f in range(cls.TAMANO) for c in range(cls.TAMANO)]
+            return faltantes_coords(todas)
 
         return 25
 

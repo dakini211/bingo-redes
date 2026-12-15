@@ -185,8 +185,8 @@ class ServidorApp(ctk.CTk):
     def _mostrar_dashboard(self) -> None:
         assert self._servidor is not None
         self._limpiar_contenedor()
-        self.geometry("1280x820")
-        self.minsize(1120, 720)
+        self.geometry("1160x700")
+        self.minsize(980, 620)
 
         # Barra superior
         navbar = ctk.CTkFrame(
@@ -216,7 +216,8 @@ class ServidorApp(ctk.CTk):
             text_color=tema.ACCENT_CYAN,
         ).pack(anchor="w")
 
-        ip_lan = tema.obtener_ip_lan()
+        ips_lan = tema.obtener_ips_lan()
+        ip_lan = ips_lan[0]
         self._lbl_kpi_estado = self._bloque_kpi(navbar, "ESTADO", "EN ESPERA", tema.TEXT_PRIMARY)
         self._lbl_kpi_lan = self._bloque_kpi(
             navbar, "DIRECCIÓN LAN", f"{ip_lan}:{self._servidor.puerto}", tema.ACCENT_CYAN
@@ -312,7 +313,7 @@ class ServidorApp(ctk.CTk):
         self._seleccionar_tab("control")
 
         self._panel_control.agregar_log(
-            f"Servidor activo en {ip_lan}:{self._servidor.puerto}"
+            f"Servidor activo. IPs LAN detectadas ({self._servidor.puerto}): {', '.join(ips_lan)}"
         )
         self._actualizar_telemetria()
 

@@ -1,6 +1,7 @@
 """Panel de control de partida del servidor."""
 
 from datetime import datetime
+from tkinter import messagebox
 from typing import Callable, List, Optional
 
 import customtkinter as ctk
@@ -257,6 +258,26 @@ class PanelControl(ctk.CTkFrame):
         self._entry_premio.insert(0, f"{self._servidor.premio_partida:.2f}")
         self._entry_premio.pack(fill="x")
 
+        self._entry_precio.bind("<FocusOut>", lambda _e: self._aplicar_y_notificar_montos())
+        self._entry_premio.bind("<FocusOut>", lambda _e: self._aplicar_y_notificar_montos())
+        self._entry_precio.bind("<Return>", lambda _e: self._aplicar_y_notificar_montos())
+        self._entry_premio.bind("<Return>", lambda _e: self._aplicar_y_notificar_montos())
+
+        self._btn_aplicar_montos = ctk.CTkButton(
+            card,
+            text="Aplicar Precio / Premio",
+            command=self._aplicar_y_notificar_montos,
+            fg_color=tema.BG_GHOST,
+            hover_color=tema.BG_HOVER,
+            border_color=tema.BORDER_STRONG,
+            border_width=1,
+            text_color=tema.ACCENT_CYAN,
+            font=tema.fuente(11, negrita=True),
+            corner_radius=6,
+            height=28,
+        )
+        self._btn_aplicar_montos.pack(fill="x", padx=14, pady=(0, 10))
+
         # Botones de control
         self._btn_iniciar = ctk.CTkButton(
             card,
@@ -360,9 +381,27 @@ class PanelControl(ctk.CTkFrame):
         self._servidor.premio_partida = premio
         return True
 
+    def _aplicar_y_notificar_montos(self) -> None:
+        if self._servidor.gestor.is_partida_en_curso():
+            return
+        if self._aplicar_montos():
+            self._servidor.notificar_config_partida()
+            self._on_estado_cambio()
+            self.agregar_log(
+                f"Montos actualizados: Cartón ${self._servidor.precio_carton:.2f} | Premio ${self._servidor.premio_partida:.2f}"
+            )
+
     def _iniciar_partida(self) -> None:
         if not self._aplicar_montos():
             return
+        total_cartones = self._servidor.total_cartones_vendidos()
+        if total_cartones == 0:
+            if not messagebox.askyesno(
+                "Sin cartones vendidos",
+                "Actualmente hay 0 cartones vendidos en la ronda.\n¿Deseas iniciar la partida de todas formas?",
+            ):
+                return
+        self._servidor.notificar_config_partida()
         modalidad = self._mapa_modalidades.get(
             self._combo_modalidad.get(), TipoJuego.CARTON_LLENO
         )
@@ -450,6 +489,24 @@ class PanelControl(ctk.CTkFrame):
         self._combo_modalidad.configure(state="disabled" if en_curso else "normal")
         self._entry_precio.configure(state="disabled" if en_curso else "normal")
         self._entry_premio.configure(state="disabled" if en_curso else "normal")
+        self._btn_aplicar_montos.configure(state="disabled" if en_curso else "normal")
+
+        # Resaltar Nueva Ronda si la partida ya terminó y quedó historial en pantalla
+        termino_ronda = (not en_curso) and len(self._servidor.gestor.get_historial_ordenado()) > 0
+        if termino_ronda:
+            self._btn_nueva_ronda.configure(
+                fg_color=tema.ACCENT_BLUE,
+                hover_color="#2563EB",
+                border_color=tema.ACCENT_CYAN,
+                text_color="#FFFFFF",
+            )
+        else:
+            self._btn_nueva_ronda.configure(
+                fg_color=tema.BG_GHOST,
+                hover_color=tema.BG_HOVER,
+                border_color=tema.BORDER_STRONG,
+                text_color=tema.TEXT_SECONDARY,
+            )
 
     def actualizar_jugadores(self) -> None:
         for widget in self._lista_jugadores.winfo_children():

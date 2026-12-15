@@ -41,6 +41,10 @@ class ClienteTCP:
         self._conectado = False
         if self._socket:
             try:
+                self._socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
                 self._socket.close()
             except OSError:
                 pass

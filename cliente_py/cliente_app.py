@@ -239,8 +239,8 @@ class ClienteApp(ctk.CTk):
         assert self._cliente is not None
         self._conectando = False
         self._limpiar_contenedor()
-        self.geometry("1280x820")
-        self.minsize(1120, 720)
+        self.geometry("1160x700")
+        self.minsize(980, 620)
 
         self._arena = ArenaJugador(
             self._contenedor,
@@ -280,6 +280,10 @@ class ClienteApp(ctk.CTk):
             self._arena.manejar_bolita(datos or {})
         elif tipo == TipoMensaje.GANADOR:
             self._arena.manejar_ganador(datos or {})
+        elif tipo == TipoMensaje.NUEVA_RONDA:
+            self._arena.manejar_nueva_ronda(datos or {})
+        elif tipo == TipoMensaje.CONFIG_PARTIDA:
+            self._arena.manejar_config_partida(datos or {})
         elif tipo == TipoMensaje.BINGO_INVALIDO:
             self._arena.manejar_bingo_invalido((datos or {}).get("mensaje", "Bingo inválido"))
         elif tipo == TipoMensaje.ERROR:

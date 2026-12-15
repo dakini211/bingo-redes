@@ -492,6 +492,16 @@ class PanelUsuarios(ctk.CTkFrame):
             messagebox.showwarning("Selección requerida", "Seleccione un usuario para eliminar.")
             return
 
+        usuario_obj = self._servidor.dao.obtener_por_id(id_usuario)
+        if usuario_obj is not None and usuario_obj.es_admin:
+            total_admins = sum(1 for u in self._servidor.dao.listar_usuarios() if u.es_admin)
+            if total_admins <= 1:
+                messagebox.showwarning(
+                    "Acción bloqueada",
+                    "No se puede eliminar el último administrador del sistema.",
+                )
+                return
+
         if not messagebox.askyesno(
             "Confirmar eliminación",
             f"¿Desea eliminar permanentemente al usuario '{id_usuario}'?",
@@ -502,6 +512,9 @@ class PanelUsuarios(ctk.CTkFrame):
             messagebox.showerror("Error", f"No se pudo eliminar '{id_usuario}'.")
             return
 
+        self._servidor.desconectar_usuario(
+            id_usuario, "Tu cuenta fue eliminada por el administrador."
+        )
         self._on_log(f"Usuario eliminado: {id_usuario}")
         self._limpiar_formulario()
         self.refrescar_tabla()

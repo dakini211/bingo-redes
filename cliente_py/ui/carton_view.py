@@ -28,6 +28,8 @@ class CartonView(ctk.CTkFrame):
         self.carton = carton
         self._on_marcar = on_marcar
         self._botones: List[List[ctk.CTkButton]] = []
+        self._estado_header: Optional[tuple] = None
+        self._estado_celdas: List[List[Optional[tuple]]] = [[None for _ in range(5)] for _ in range(5)]
         self._construir()
 
     def _construir(self) -> None:
@@ -89,12 +91,12 @@ class CartonView(ctk.CTkFrame):
                     border_color=tema.ACCENT_GOLD if es_centro else tema.BORDER_SUBTLE,
                     border_width=1,
                     text_color=tema.BG_ROOT if es_centro else tema.TEXT_SECONDARY,
-                    font=tema.fuente(14 if es_centro else 13, negrita=True, mono=not es_centro),
+                    font=tema.fuente(13 if es_centro else 12, negrita=True, mono=not es_centro),
                     corner_radius=5,
-                    width=42,
-                    height=38,
+                    width=38,
+                    height=30,
                 )
-                btn.grid(row=f + 1, column=c, padx=2, pady=2, sticky="nsew")
+                btn.grid(row=f + 1, column=c, padx=2, pady=1, sticky="nsew")
                 fila_btns.append(btn)
             self._botones.append(fila_btns)
 
@@ -113,49 +115,44 @@ class CartonView(ctk.CTkFrame):
         es_ganador = False
         if modalidad is not None and partida_en_curso:
             faltantes = ValidadorCarton.faltantes_para_ganar(
-                self.carton, bolitas_cantadas, modalidad
+                self.carton, bolitas_cantadas, modalidad, solo_marcados=True
             )
             es_ganador = faltantes == 0
             if es_ganador:
-                self._lbl_estado.configure(
-                    text="BINGO LISTO",
-                    fg_color=tema.ACCENT_GOLD,
-                    text_color=tema.BG_ROOT,
-                )
-                self.configure(border_color=tema.ACCENT_GOLD, border_width=2)
+                nuevo_header = ("BINGO LISTO", tema.ACCENT_GOLD, tema.BG_ROOT, tema.ACCENT_GOLD, 2)
             elif faltantes == 1:
-                self._lbl_estado.configure(
-                    text="A 1 DE BINGO",
-                    fg_color=tema.ACCENT_AMBER,
-                    text_color=tema.BG_ROOT,
-                )
-                self.configure(border_color=tema.ACCENT_AMBER, border_width=1)
+                nuevo_header = ("A 1 DE BINGO", tema.ACCENT_AMBER, tema.BG_ROOT, tema.ACCENT_AMBER, 1)
             else:
-                self._lbl_estado.configure(
-                    text=f"FALTAN {faltantes}",
-                    fg_color=tema.BG_INPUT,
-                    text_color=tema.TEXT_MUTED,
-                )
-                self.configure(border_color=tema.BORDER_CARD, border_width=1)
+                nuevo_header = (f"FALTAN {faltantes}", tema.BG_INPUT, tema.TEXT_MUTED, tema.BORDER_CARD, 1)
         else:
-            self._lbl_estado.configure(
-                text="LISTO" if not partida_en_curso else "EN JUEGO",
-                fg_color=tema.BG_INPUT,
-                text_color=tema.TEXT_MUTED,
+            nuevo_header = (
+                "LISTO" if not partida_en_curso else "EN JUEGO",
+                tema.BG_INPUT,
+                tema.TEXT_MUTED,
+                tema.BORDER_CARD,
+                1,
             )
-            self.configure(border_color=tema.BORDER_CARD, border_width=1)
+
+        if nuevo_header != self._estado_header:
+            self._estado_header = nuevo_header
+            texto_h, fg_h, txt_h, border_h, width_h = nuevo_header
+            self._lbl_estado.configure(text=texto_h, fg_color=fg_h, text_color=txt_h)
+            self.configure(border_color=border_h, border_width=width_h)
 
         for f in range(5):
             for c in range(5):
                 btn = self._botones[f][c]
                 if f == 2 and c == 2:
-                    btn.configure(
-                        fg_color=tema.ACCENT_EMERALD,
-                        hover_color=tema.ACCENT_EMERALD,
-                        border_color=tema.ACCENT_GOLD if es_ganador else tema.ACCENT_EMERALD,
-                        border_width=2 if es_ganador else 1,
-                        text_color=tema.BG_ROOT,
-                    )
+                    estado_celda = ("centro", es_ganador)
+                    if estado_celda != self._estado_celdas[f][c]:
+                        self._estado_celdas[f][c] = estado_celda
+                        btn.configure(
+                            fg_color=tema.ACCENT_EMERALD,
+                            hover_color=tema.ACCENT_EMERALD,
+                            border_color=tema.ACCENT_GOLD if es_ganador else tema.ACCENT_EMERALD,
+                            border_width=2 if es_ganador else 1,
+                            text_color=tema.BG_ROOT,
+                        )
                     continue
 
                 numero = self.carton.numeros[f][c]
@@ -164,36 +161,48 @@ class CartonView(ctk.CTkFrame):
                 cantada = numero in bolitas_cantadas
 
                 if marcado:
-                    btn.configure(
-                        fg_color=tema.ACCENT_EMERALD,
-                        hover_color="#059669",
-                        border_color=tema.ACCENT_GOLD if es_ganador else tema.ACCENT_EMERALD,
-                        border_width=1,
-                        text_color=tema.BG_ROOT,
-                    )
+                    estado_celda = ("marcado", es_ganador)
+                    if estado_celda != self._estado_celdas[f][c]:
+                        self._estado_celdas[f][c] = estado_celda
+                        btn.configure(
+                            fg_color=tema.ACCENT_EMERALD,
+                            hover_color="#059669",
+                            border_color=tema.ACCENT_GOLD if es_ganador else tema.ACCENT_EMERALD,
+                            border_width=1,
+                            text_color=tema.BG_ROOT,
+                        )
                 elif pendiente:
-                    btn.configure(
-                        fg_color=tema.BG_CYAN_TINT,
-                        hover_color="#164E63",
-                        border_color=tema.ACCENT_CYAN,
-                        border_width=2,
-                        text_color=tema.ACCENT_CYAN,
-                    )
+                    estado_celda = ("pendiente",)
+                    if estado_celda != self._estado_celdas[f][c]:
+                        self._estado_celdas[f][c] = estado_celda
+                        btn.configure(
+                            fg_color=tema.BG_CYAN_TINT,
+                            hover_color="#164E63",
+                            border_color=tema.ACCENT_CYAN,
+                            border_width=2,
+                            text_color=tema.ACCENT_CYAN,
+                        )
                 elif cantada:
-                    btn.configure(
-                        fg_color=tema.BG_HOVER,
-                        hover_color="#2D3B55",
-                        border_color=tema.ACCENT_BLUE,
-                        border_width=1,
-                        text_color=tema.TEXT_PRIMARY,
-                    )
+                    estado_celda = ("cantada",)
+                    if estado_celda != self._estado_celdas[f][c]:
+                        self._estado_celdas[f][c] = estado_celda
+                        btn.configure(
+                            fg_color=tema.BG_HOVER,
+                            hover_color="#2D3B55",
+                            border_color=tema.ACCENT_BLUE,
+                            border_width=1,
+                            text_color=tema.TEXT_PRIMARY,
+                        )
                 else:
-                    btn.configure(
-                        fg_color=tema.BG_INPUT,
-                        hover_color=tema.BG_INPUT,
-                        border_color=tema.BORDER_SUBTLE,
-                        border_width=1,
-                        text_color=tema.TEXT_SECONDARY,
-                    )
+                    estado_celda = ("normal",)
+                    if estado_celda != self._estado_celdas[f][c]:
+                        self._estado_celdas[f][c] = estado_celda
+                        btn.configure(
+                            fg_color=tema.BG_INPUT,
+                            hover_color=tema.BG_INPUT,
+                            border_color=tema.BORDER_SUBTLE,
+                            border_width=1,
+                            text_color=tema.TEXT_SECONDARY,
+                        )
 
         return es_ganador

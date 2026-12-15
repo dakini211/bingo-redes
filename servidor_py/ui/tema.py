@@ -66,16 +66,46 @@ def color_bolita(numero: int) -> str:
     return COLORES_BINGO.get(letra, TEXT_DIM)
 
 
-def obtener_ip_lan() -> str:
+def obtener_ips_lan() -> list[str]:
+    """Devuelve todas las direcciones IPv4 locales no-loopback (priorizando redes privadas LAN)."""
+    ips: list[str] = []
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("8.8.8.8", 80))
-            return s.getsockname()[0]
+            ip_defecto = s.getsockname()[0]
+            if ip_defecto and not ip_defecto.startswith("127."):
+                ips.append(ip_defecto)
     except OSError:
-        try:
-            return socket.gethostbyname(socket.gethostname())
-        except OSError:
-            return "127.0.0.1"
+        pass
+
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith("127.") and ip not in ips:
+                ips.append(ip)
+    except OSError:
+        pass
+
+    if not ips:
+        return ["127.0.0.1"]
+
+    # Priorizar IPs privadas típicas de LAN/switch (192.168.x, 10.x, 172.16-31.x) sobre 169.254.x
+    def prioridad(ip: str) -> tuple[int, str]:
+        if ip.startswith("192.168."):
+            return (0, ip)
+        if ip.startswith("10."):
+            return (1, ip)
+        if ip.startswith("172."):
+            return (2, ip)
+        if ip.startswith("169.254."):
+            return (4, ip)
+        return (3, ip)
+
+    return sorted(ips, key=prioridad)
+
+
+def obtener_ip_lan() -> str:
+    return obtener_ips_lan()[0]
 
 
 class BolitaCanvas(tk.Canvas):

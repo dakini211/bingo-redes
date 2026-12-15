@@ -43,19 +43,22 @@ class TableroJugador(ctk.CTkFrame):
         grid = ctk.CTkFrame(self, fg_color="transparent")
         grid.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
-        # 5 columnas B-I-N-G-O por 15 filas
+        # 5 columnas B-I-N-G-O por 15 filas elásticas
+        for fila in range(15):
+            grid.grid_rowconfigure(fila + 1, weight=1)
+
         for col_idx, letra in enumerate(self.LETRAS):
             grid.grid_columnconfigure(col_idx, weight=1, uniform="tjug")
             hdr = ctk.CTkLabel(
                 grid,
                 text=letra,
-                font=tema.fuente(11, negrita=True),
+                font=tema.fuente(10, negrita=True),
                 text_color=tema.TEXT_PRIMARY,
                 fg_color=tema.COLORES_BINGO[letra],
                 corner_radius=4,
-                height=22,
+                height=20,
             )
-            hdr.grid(row=0, column=col_idx, padx=2, pady=(0, 4), sticky="ew")
+            hdr.grid(row=0, column=col_idx, padx=2, pady=(0, 3), sticky="ew")
 
             inicio = col_idx * 15 + 1
             for fila in range(15):
@@ -63,13 +66,13 @@ class TableroJugador(ctk.CTkFrame):
                 lbl = ctk.CTkLabel(
                     grid,
                     text=f"{numero:02d}",
-                    font=tema.fuente(10, negrita=True, mono=True),
+                    font=tema.fuente(9, negrita=True, mono=True),
                     text_color=tema.TEXT_DIM,
                     fg_color=tema.BG_INPUT,
                     corner_radius=3,
-                    height=20,
+                    height=15,
                 )
-                lbl.grid(row=fila + 1, column=col_idx, padx=2, pady=1, sticky="ew")
+                lbl.grid(row=fila + 1, column=col_idx, padx=2, pady=1, sticky="nsew")
                 self._celdas[numero] = lbl
 
     def actualizar(self, historial: List[int], actual: Optional[int] = None) -> None:
