@@ -1,5 +1,8 @@
 """Ventana principal del servidor."""
 
+import sqlite3
+from functools import partial
+from queue import SimpleQueue
 from tkinter import messagebox
 from typing import Optional
 
@@ -23,6 +26,7 @@ class ServidorApp(ctk.CTk):
         self._servidor: Optional[ServidorTCP] = None
         self._panel_control: Optional[PanelControl] = None
         self._panel_usuarios: Optional[PanelUsuarios] = None
+        self._events = SimpleQueue()
 
         # Crear admin por defecto si la base de datos esta vacia
         ServidorTCP().inicializar_admin_por_defecto()
@@ -169,18 +173,29 @@ class ServidorApp(ctk.CTk):
         servidor = ServidorTCP(
             host="0.0.0.0",
             puerto=puerto,
-            on_log=lambda msg: self.after(0, lambda m=msg: self._manejar_log(m)),
-            on_clientes_cambio=lambda: self.after(0, self._manejar_cambio_clientes),
-            on_ganador=lambda info: self.after(0, lambda d=info: self._manejar_ganador(d)),
+            on_log=lambda msg: self._events.put(partial(self._manejar_log, msg)),
+            on_clientes_cambio=lambda: self._events.put(self._manejar_cambio_clientes),
+            on_ganador=lambda info: self._events.put(partial(self._manejar_ganador, info)),
         )
         try:
             servidor.iniciar()
+        except (sqlite3.Error, KeyError, ValueError):
+            self._lbl_login_error.configure(text="No se pudo recuperar la partida guardada.")
+            return
         except OSError as exc:
             self._lbl_login_error.configure(text=f"No se pudo abrir el puerto {puerto}: {exc}")
             return
 
         self._servidor = servidor
         self._mostrar_dashboard()
+        self._process_events()
+
+    def _process_events(self) -> None:
+        # Socket threads must never wait for the window while holding the round lock.
+        while not self._events.empty():
+            callback = self._events.get()
+            callback()
+        self.after(50, self._process_events)
 
     def _mostrar_dashboard(self) -> None:
         assert self._servidor is not None

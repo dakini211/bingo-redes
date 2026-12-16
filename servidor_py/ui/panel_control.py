@@ -1,5 +1,6 @@
 """Panel de control de partida del servidor."""
 
+import sqlite3
 from datetime import datetime
 from tkinter import messagebox
 from typing import Callable, List, Optional
@@ -8,6 +9,7 @@ import customtkinter as ctk
 
 from comun_py.modelo import TipoJuego
 from comun_py.validador import ValidadorCarton
+from servidor_py.money import cents
 from servidor_py.red.servidor_tcp import ServidorTCP
 from servidor_py.ui import tema
 from servidor_py.ui.tablero_maestro import TableroMaestro
@@ -27,6 +29,9 @@ class PanelControl(ctk.CTkFrame):
         self._mapa_modalidades = {m.value: m for m in TipoJuego}
         self._ultimas_bolitas: List[tema.BolitaCanvas] = []
         self._construir()
+        history = self._servidor.gestor.get_historial_ordenado()
+        if self._servidor.gestor.is_partida_en_curso():
+            self._actualizar_visual_biombo(history, history[-1] if history else None)
         self.actualizar_controles()
         self.actualizar_jugadores()
 
@@ -203,14 +208,15 @@ class PanelControl(ctk.CTkFrame):
             corner_radius=5,
             height=34,
         )
-        self._combo_modalidad.set(TipoJuego.CARTON_LLENO.value)
+        mode = self._servidor.gestor.get_modalidad_activa()
+        self._combo_modalidad.set(mode.value)
         self._combo_modalidad.pack(fill="x")
 
         self._vista_patron = tema.VistaPatronModalidad(
             fila_mod,
             tamano=58,
             bg=tema.BG_INPUT,
-            modalidad=TipoJuego.CARTON_LLENO,
+            modalidad=mode,
         )
         self._vista_patron.grid(row=0, column=1, sticky="e", padx=(0, 10), pady=8)
 
@@ -370,12 +376,12 @@ class PanelControl(ctk.CTkFrame):
 
     def _aplicar_montos(self) -> bool:
         try:
-            precio = float(self._entry_precio.get().strip())
-            premio = float(self._entry_premio.get().strip())
+            precio = cents(self._entry_precio.get().strip()) / 100
+            premio = cents(self._entry_premio.get().strip()) / 100
             if precio <= 0 or premio <= 0:
                 raise ValueError
         except ValueError:
-            self.agregar_log("Error: precio y premio deben ser números positivos.")
+            self.agregar_log("Usa montos positivos con un máximo de dos decimales.")
             return False
 
         self._servidor.precio_carton = precio
@@ -406,13 +412,21 @@ class PanelControl(ctk.CTkFrame):
         modalidad = self._mapa_modalidades.get(
             self._combo_modalidad.get(), TipoJuego.CARTON_LLENO
         )
-        self._servidor.iniciar_partida(modalidad)
+        try:
+            self._servidor.iniciar_partida(modalidad)
+        except sqlite3.Error:
+            self.agregar_log("No se pudo guardar el inicio de la partida.")
+            return
         self._actualizar_visual_biombo([], None)
         self.actualizar_controles()
         self._on_estado_cambio()
 
     def _sacar_bolita(self) -> None:
-        bolita = self._servidor.sacar_y_enviar_bolita()
+        try:
+            bolita = self._servidor.sacar_y_enviar_bolita()
+        except sqlite3.Error:
+            self.agregar_log("No se pudo guardar la bolita. Intenta de nuevo.")
+            return
         historial = self._servidor.gestor.get_historial_ordenado()
         actual = bolita if bolita != -1 else (historial[-1] if historial else None)
         self._actualizar_visual_biombo(historial, actual)
@@ -435,8 +449,13 @@ class PanelControl(ctk.CTkFrame):
                 return
             conservar_cartones = bool(respuesta)
 
-        self._aplicar_montos()
-        self._servidor.reiniciar_ronda(conservar_cartones=conservar_cartones)
+        if not self._aplicar_montos():
+            return
+        try:
+            self._servidor.reiniciar_ronda(conservar_cartones=conservar_cartones)
+        except sqlite3.Error:
+            self.agregar_log("No se pudo reiniciar la partida. Intenta de nuevo.")
+            return
         self._tablero.reiniciar()
         self._bolita_hero.actualizar(None, resaltado=False)
         for canvas in self._ultimas_bolitas:
@@ -502,8 +521,12 @@ class PanelControl(ctk.CTkFrame):
                 border_width=1,
                 text_color_disabled=tema.TEXT_MUTED,
             )
-        # Permitir cambiar modalidad en cualquier momento sin quitar cartones
-        self._combo_modalidad.configure(state="normal")
+        if en_curso and self._servidor.gestor.get_bolitas_restantes() == 0:
+            self._btn_sacar.configure(state="disabled")
+            self._lbl_turno.configure(text="75 / 75  |  Esperando bingo")
+        elif not en_curso and self._servidor.gestor.get_historial_ordenado():
+            self._lbl_turno.configure(text="Ronda finalizada")
+        self._combo_modalidad.configure(state="disabled" if en_curso else "normal")
         self._entry_precio.configure(state="disabled" if en_curso else "normal")
         self._entry_premio.configure(state="disabled" if en_curso else "normal")
         self._btn_aplicar_montos.configure(state="disabled" if en_curso else "normal")

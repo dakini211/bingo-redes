@@ -853,8 +853,7 @@ class ArenaJugador(ctk.CTkFrame):
             self.mostrar_estado("Tablero reiniciado. Tus cartones comprados siguen activos.")
 
     def manejar_error(self, mensaje: str) -> None:
-        if "agotaron las 75 bolitas" in mensaje.lower():
-            self._reiniciar_estado_visual_ronda()
+        self._bingo_cantado = False
         self.mostrar_estado(mensaje, es_error=True)
 
     def manejar_ganador(self, datos: dict) -> None:

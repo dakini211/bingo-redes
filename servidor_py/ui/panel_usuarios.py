@@ -7,6 +7,7 @@ from typing import Callable, Optional
 import customtkinter as ctk
 
 from comun_py.modelo import Usuario
+from servidor_py.money import cents
 from servidor_py.red.servidor_tcp import ServidorTCP
 from servidor_py.ui import tema
 
@@ -426,11 +427,11 @@ class PanelUsuarios(ctk.CTkFrame):
             return
 
         try:
-            saldo = float(saldo_txt)
+            saldo = cents(saldo_txt) / 100
             if saldo < 0:
                 raise ValueError
         except ValueError:
-            messagebox.showwarning("Saldo inválido", "El saldo inicial debe ser un número >= 0.")
+            messagebox.showwarning("Saldo inválido", "Usa un saldo no negativo con hasta dos decimales.")
             return
 
         usuario = Usuario(
@@ -460,11 +461,11 @@ class PanelUsuarios(ctk.CTkFrame):
             return
 
         try:
-            saldo = float(saldo_txt)
+            saldo = cents(saldo_txt) / 100
             if saldo < 0:
                 raise ValueError
         except ValueError:
-            messagebox.showwarning("Saldo inválido", "El saldo debe ser un número >= 0.")
+            messagebox.showwarning("Saldo inválido", "Usa un saldo no negativo con hasta dos decimales.")
             return
 
         usuario = Usuario(
@@ -502,19 +503,20 @@ class PanelUsuarios(ctk.CTkFrame):
                 )
                 return
 
+        if self._servidor.contar_cartones_usuario(id_usuario):
+            messagebox.showwarning("Cartones activos", "Espera al cierre de la ronda para eliminar al jugador.")
+            return
+
         if not messagebox.askyesno(
             "Confirmar eliminación",
             f"¿Desea eliminar permanentemente al usuario '{id_usuario}'?",
         ):
             return
 
-        if not self._servidor.dao.eliminar_usuario(id_usuario):
+        if not self._servidor.delete_player(id_usuario):
             messagebox.showerror("Error", f"No se pudo eliminar '{id_usuario}'.")
             return
 
-        self._servidor.desconectar_usuario(
-            id_usuario, "Tu cuenta fue eliminada por el administrador."
-        )
         self._on_log(f"Usuario eliminado: {id_usuario}")
         self._limpiar_formulario()
         self.refrescar_tabla()
@@ -526,11 +528,11 @@ class PanelUsuarios(ctk.CTkFrame):
             return
 
         try:
-            monto = float(self._entry_monto.get().strip())
+            monto = cents(self._entry_monto.get().strip()) / 100
             if monto <= 0:
                 raise ValueError
         except ValueError:
-            messagebox.showwarning("Monto inválido", "Ingrese un monto numérico mayor a cero.")
+            messagebox.showwarning("Monto inválido", "Usa un monto positivo con hasta dos decimales.")
             return
 
         delta = monto * signo
