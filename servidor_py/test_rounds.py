@@ -4,8 +4,10 @@ import secrets
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Queue
+from threading import Barrier
 from unittest.mock import patch
 
 from cliente_py.red.cliente_tcp import ClienteTCP
@@ -100,6 +102,7 @@ class RoundTests(unittest.TestCase):
             self.receive(TipoMensaje.ERROR)
         self.assertEqual(self.dao.obtener_por_id("test").saldo, 0.30)
         self.assertEqual(self.server.total_cartones_vendidos(), 0)
+        self.assertIsNone(RoundStore.load_game())
 
     def test_draw_failure_keeps_all_numbers_available(self):
         self.buy()
@@ -141,9 +144,106 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(self.server.gestor.get_historial_ordenado(), [])
         self.assertEqual(self.server.gestor.get_historial_bolitas(), set())
         self.assertEqual(self.server.total_cartones_vendidos(), 2)
-        self.assertIsNone(RoundStore.load_game())
+        settings, started, draws = RoundStore.load_game()
+        self.assertFalse(started)
+        self.assertEqual(draws, [])
+        self.assertEqual(settings.mode, TipoJuego.DIAGONAL)
         self.server.cambiar_modalidad(TipoJuego.CUATRO_ESQUINAS)
         self.assertEqual(self.server.gestor.get_modalidad_activa(), TipoJuego.CUATRO_ESQUINAS)
+
+    def test_restart_after_sales_keeps_terms_without_starting_the_draw(self):
+        self.server.configurar_montos(0.10, 2.50)
+        cards = self.buy()
+        self.server.cambiar_modalidad(TipoJuego.DIAGONAL)
+        self.receive(TipoMensaje.CONFIG_PARTIDA)
+        self.restart()
+        self.assertEqual(self.receive(TipoMensaje.CARTONES_ASIGNADOS), cards)
+        self.assertFalse(self.server.gestor.is_partida_en_curso())
+        self.assertEqual(self.server.premio_partida, 2.50)
+        self.assertEqual(self.server.gestor.get_modalidad_activa(), TipoJuego.DIAGONAL)
+        self.buy(2)
+        self.assertEqual(self.dao.obtener_por_id("test").saldo, 0)
+
+    def test_pending_sales_keep_new_amounts_but_cannot_pay_out(self):
+        cards = self.buy()
+        self.server.configurar_montos(0.05, 3.75)
+        self.assertFalse(self.dao.acreditar_premio("test", 3.75, winning_serial=cards[0]["serial"]))
+        self.restart()
+        self.assertEqual(self.receive(TipoMensaje.CARTONES_ASIGNADOS), cards)
+        self.assertEqual((self.server.precio_carton, self.server.premio_partida), (0.05, 3.75))
+        self.buy(1)
+        self.assertEqual(self.dao.obtener_por_id("test").saldo, 0.15)
+        self.start()
+        self.server.configurar_montos(1, 4)
+        self.assertEqual((self.server.precio_carton, self.server.premio_partida), (0.05, 3.75))
+        self.server.reiniciar_ronda(conservar_cartones=True)
+        self.receive(TipoMensaje.NUEVA_RONDA)
+        self.restart()
+        self.assertEqual(len(self.receive(TipoMensaje.CARTONES_ASIGNADOS)), 2)
+        self.assertFalse(self.server.gestor.is_partida_en_curso())
+        self.assertEqual(self.server.premio_partida, 3.75)
+
+    def test_upgrade_existing_game_preserves_draws_and_balances(self):
+        cards = self.buy()
+        self.start()
+        numbers = self.draw(7)
+        with ConexionSQLite.transaction() as conn:
+            conn.execute("ALTER TABLE active_round RENAME TO previous_round")
+            conn.execute("""CREATE TABLE active_round (
+                id INTEGER PRIMARY KEY, mode TEXT NOT NULL,
+                price_cents INTEGER NOT NULL, prize_cents INTEGER NOT NULL)""")
+            conn.execute("""INSERT INTO active_round
+                SELECT id, mode, price_cents, prize_cents FROM previous_round""")
+            conn.execute("DROP TABLE previous_round")
+        self.restart()
+        self.assertEqual(self.receive(TipoMensaje.CARTONES_ASIGNADOS), cards)
+        self.receive(TipoMensaje.INICIO_JUEGO)
+        self.assertEqual(self.receive(TipoMensaje.BOLITA)["historial"], numbers)
+        self.assertEqual(self.dao.obtener_por_id("test").saldo, 0.20)
+        self.assertEqual(len(set(numbers + self.draw(68))), 75)
+
+    def test_simultaneous_claims_pay_only_one_player(self):
+        second = Usuario("second", "Luis", saldo=0.30)
+        self.assertTrue(self.dao.registrar_usuario(second, self.password))
+        inbox = Queue()
+        other = ClienteTCP(on_mensaje=inbox.put)
+        other.conectar("127.0.0.1", self.server._server_socket.getsockname()[1])
+        self.addCleanup(other.desconectar)
+        other.enviar_login("second", self.password)
+        self.assertEqual(inbox.get(timeout=3).tipo, TipoMensaje.LOGIN_OK)
+        self.assertEqual(inbox.get(timeout=3).tipo, TipoMensaje.CONFIG_PARTIDA)
+        serial = self.buy()[0]["serial"]
+        other.comprar_cartones(1)
+        other_serial = inbox.get(timeout=3).obtener_datos()[0]["serial"]
+        self.assertEqual(inbox.get(timeout=3).tipo, TipoMensaje.ACTUALIZAR_SALDO)
+        self.start()
+        self.assertEqual(inbox.get(timeout=3).tipo, TipoMensaje.INICIO_JUEGO)
+        for number in self.draw(75):
+            self.assertEqual(inbox.get(timeout=3).obtener_datos()["numero"], number)
+
+        ready = Barrier(2, timeout=3)
+
+        def claim(client, card):
+            ready.wait()
+            return client.cantar_bingo(card)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            one = pool.submit(claim, self.client, serial)
+            two = pool.submit(claim, other, other_serial)
+            self.assertTrue(one.result() and two.result())
+
+        winners = []
+        for player, queue in (("test", self.messages), ("second", inbox)):
+            messages = [queue.get(timeout=3), queue.get(timeout=3)]
+            result, = [m.obtener_datos() for m in messages if m.tipo == TipoMensaje.GANADOR]
+            winners.append(result)
+            won = result["id"] == player
+            self.assertIn(TipoMensaje.ACTUALIZAR_SALDO if won else TipoMensaje.BINGO_INVALIDO,
+                          [m.tipo for m in messages])
+            self.assertEqual(self.dao.obtener_por_id(player).saldo, 1.40 if won else 0.20)
+        self.assertEqual(winners[0], winners[1])
+        self.assertEqual(winners[0]["serial"], {"test": serial, "second": other_serial}[winners[0]["id"]])
+        self.assertIsNone(RoundStore.load_game())
 
     def test_two_players_receive_one_winner(self):
         player = Usuario("second", "Luis", saldo=0.30)

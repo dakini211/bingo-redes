@@ -1,15 +1,24 @@
 """Administra la conexión a la base de datos SQLite del servidor."""
 
 import sqlite3
+import sys
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Optional
+
+
+def ruta_bd() -> str:
+    """El ejecutable portátil usa su carpeta incluso al abrirlo desde un acceso directo."""
+    if getattr(sys, "frozen", False):
+        return str(Path(sys.executable).with_name("bingo.db"))
+    return "bingo.db"
 
 
 class ConexionSQLite:
     """Conexión Singleton a SQLite e inicialización del esquema."""
 
-    URL_BD: str = "bingo.db"
+    URL_BD: str = ruta_bd()
     _conexion: Optional[sqlite3.Connection] = None
     _lock = threading.Lock()
 
@@ -50,9 +59,17 @@ class ConexionSQLite:
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     mode TEXT NOT NULL,
                     price_cents INTEGER NOT NULL CHECK (price_cents > 0),
-                    prize_cents INTEGER NOT NULL CHECK (prize_cents > 0)
+                    prize_cents INTEGER NOT NULL CHECK (prize_cents > 0),
+                    started INTEGER NOT NULL DEFAULT 1 CHECK (started IN (0, 1))
                 )
             """)
+            # Las filas de la versión anterior siempre eran partidas iniciadas.
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(active_round)")}
+            if "started" not in columns:
+                conn.execute(
+                    "ALTER TABLE active_round ADD COLUMN started INTEGER NOT NULL "
+                    "DEFAULT 1 CHECK (started IN (0, 1))"
+                )
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS draws (
                     position INTEGER PRIMARY KEY,

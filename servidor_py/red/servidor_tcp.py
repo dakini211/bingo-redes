@@ -9,7 +9,7 @@ from comun_py.modelo import TipoJuego, Usuario
 from comun_py.protocolo import Mensaje, TipoMensaje
 from comun_py.seguridad import EncriptadorAES
 from servidor_py.bd.conexion_sqlite import ConexionSQLite
-from servidor_py.bd.round_store import RoundStore
+from servidor_py.bd.round_store import RoundSettings, RoundStore
 from servidor_py.bd.usuario_dao import UsuarioDAO
 from servidor_py.logica.generador_cartones import GeneradorCartones
 from servidor_py.logica.gestor_partida import GestorPartida
@@ -139,10 +139,29 @@ class ServidorTCP:
             )
         )
 
+    def _guardar_configuracion_venta(self, settings: RoundSettings) -> None:
+        # Ya hay cartones cobrados. Recuperar también las condiciones de la venta.
+        if self.total_cartones_vendidos():
+            with ConexionSQLite.transaction() as conn:
+                RoundStore.save_settings(conn, settings, started=False)
+
+    def configurar_montos(self, precio: float, premio: float) -> None:
+        with self._round_lock:
+            if self.gestor.is_partida_en_curso():
+                return
+            if cents(precio) <= 0 or cents(premio) <= 0:
+                raise ValueError("Los montos deben ser positivos.")
+            if (precio, premio) != (self.precio_carton, self.premio_partida):
+                self._guardar_configuracion_venta(
+                    RoundSettings(self.gestor.get_modalidad_activa(), precio, premio)
+                )
+                self.precio_carton, self.premio_partida = precio, premio
+
     def cambiar_modalidad(self, modalidad: TipoJuego) -> None:
         with self._round_lock:
             if modalidad is None or self.gestor.is_partida_en_curso():
                 return
+            self._guardar_configuracion_venta(RoundSettings(modalidad, self.precio_carton, self.premio_partida))
             self.gestor.set_modalidad_activa(modalidad)
             self._on_log(f"Modalidad cambiada a: {modalidad.value} (cartones conservados)")
             self.notificar_config_partida()
@@ -212,9 +231,14 @@ class ServidorTCP:
 
         game = RoundStore.load_game()
         if game:
-            mode, self.precio_carton, self.premio_partida, history = game
-            self.gestor.iniciar_partida(mode, history=history)
-            self._on_log(f"Partida recuperada con {len(history)} bolitas cantadas.")
+            settings, started, history = game
+            self.precio_carton, self.premio_partida = settings.price, settings.prize
+            if started:
+                self.gestor.iniciar_partida(settings.mode, history=history)
+                self._on_log(f"Partida recuperada con {len(history)} bolitas cantadas.")
+            else:
+                self.gestor.set_modalidad_activa(settings.mode)
+                self._on_log("Venta recuperada. La partida aún no ha comenzado.")
 
     def iniciar(self) -> None:
         """Abre el socket TCP en 0.0.0.0 y comienza a aceptar clientes en un hilo daemon."""
@@ -256,7 +280,9 @@ class ServidorTCP:
         with self._round_lock:
             if self.gestor.is_partida_en_curso():
                 return
-            RoundStore.start(modalidad, self.precio_carton, self.premio_partida)
+            settings = RoundSettings(modalidad, self.precio_carton, self.premio_partida)
+            with ConexionSQLite.transaction() as conn:
+                RoundStore.save_settings(conn, settings, started=True)
             self.gestor.iniciar_partida(modalidad)
             self._on_log(f"Partida iniciada - Modalidad: {modalidad.value}")
             self.broadcast(
@@ -459,7 +485,8 @@ class ServidorTCP:
 
         cost = cantidad * cents(self.precio_carton)
         cartones = [GeneradorCartones.generar_carton() for _ in range(cantidad)]
-        if not self.dao.cobrar_cartones(sesion.usuario.id, cost / 100, cards=cartones):
+        settings = RoundSettings(self.gestor.get_modalidad_activa(), self.precio_carton, self.premio_partida)
+        if not self.dao.cobrar_cartones(sesion.usuario.id, cost / 100, cards=cartones, settings=settings):
             sesion.enviar(Mensaje.crear(TipoMensaje.ERROR, {"mensaje": "Saldo insuficiente para comprar cartones"}))
             return
 

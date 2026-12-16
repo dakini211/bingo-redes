@@ -6,7 +6,7 @@ from typing import List, Optional, Sequence
 
 from comun_py.modelo import Carton, Usuario
 from servidor_py.bd.conexion_sqlite import ConexionSQLite
-from servidor_py.bd.round_store import RoundStore
+from servidor_py.bd.round_store import RoundSettings, RoundStore
 from servidor_py.money import cents
 
 
@@ -87,13 +87,18 @@ class UsuarioDAO:
         conn.execute("UPDATE usuarios SET saldo = ? WHERE id = ?", (balance / 100, player_id))
         return True
 
-    def cobrar_cartones(self, id_usuario: str, monto: float, *, cards: Sequence[Carton] = ()) -> bool:
+    def cobrar_cartones(
+        self, id_usuario: str, monto: float, *, cards: Sequence[Carton] = (),
+        settings: Optional[RoundSettings] = None,
+    ) -> bool:
         cost = cents(monto)
         if cost <= 0:
             return False
         with ConexionSQLite.transaction() as conn:
             if not self._change_balance(conn, id_usuario, -cost):
                 return False
+            if settings is not None:
+                RoundStore.save_settings(conn, settings, started=False)
             RoundStore.save_cards(conn, id_usuario, cards)
             return True
 
@@ -105,7 +110,7 @@ class UsuarioDAO:
             if winning_serial is not None:
                 eligible = conn.execute(
                     "SELECT 1 FROM active_cards WHERE serial = ? AND player_id = ? "
-                    "AND EXISTS (SELECT 1 FROM active_round)",
+                    "AND EXISTS (SELECT 1 FROM active_round WHERE started = 1)",
                     (winning_serial, id_usuario),
                 ).fetchone()
                 if not eligible:

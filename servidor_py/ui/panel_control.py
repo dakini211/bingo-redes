@@ -371,21 +371,25 @@ class PanelControl(ctk.CTkFrame):
 
     def _al_cambiar_modalidad(self, valor: str) -> None:
         modalidad = self._mapa_modalidades.get(valor, TipoJuego.CARTON_LLENO)
-        self._vista_patron.actualizar(modalidad)
-        self._servidor.cambiar_modalidad(modalidad)
+        try:
+            self._servidor.cambiar_modalidad(modalidad)
+        except sqlite3.Error:
+            self.agregar_log("No se pudo guardar la modalidad. Se conserva la anterior.")
+        actual = self._servidor.gestor.get_modalidad_activa()
+        self._combo_modalidad.set(actual.value)
+        self._vista_patron.actualizar(actual)
 
     def _aplicar_montos(self) -> bool:
         try:
             precio = cents(self._entry_precio.get().strip()) / 100
             premio = cents(self._entry_premio.get().strip()) / 100
-            if precio <= 0 or premio <= 0:
-                raise ValueError
+            self._servidor.configurar_montos(precio, premio)
         except ValueError:
             self.agregar_log("Usa montos positivos con un máximo de dos decimales.")
             return False
-
-        self._servidor.precio_carton = precio
-        self._servidor.premio_partida = premio
+        except sqlite3.Error:
+            self.agregar_log("No se pudieron guardar los montos. Se conservan los anteriores.")
+            return False
         return True
 
     def _aplicar_y_notificar_montos(self) -> None:

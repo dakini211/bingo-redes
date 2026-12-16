@@ -2,6 +2,7 @@
 
 import sqlite3
 from functools import partial
+from pathlib import Path
 from queue import SimpleQueue
 from tkinter import messagebox
 from typing import Optional
@@ -426,7 +427,17 @@ class ServidorApp(ctk.CTk):
 
 
 def main() -> None:
-    app = ServidorApp()
+    try:
+        app = ServidorApp()
+    except sqlite3.Error as error:
+        ConexionSQLite.cerrar_conexion()
+        messagebox.showerror(
+            "No se pudo iniciar el servidor",
+            f"No se pudo preparar la base de datos en {Path(ConexionSQLite.URL_BD).absolute()}.\n\n"
+            "Comprueba que puedes escribir en esa carpeta y que otro servidor no esté usando la base.\n"
+            f"Detalle de SQLite: {error}",
+        )
+        raise SystemExit(1) from error
     app.mainloop()
 
 

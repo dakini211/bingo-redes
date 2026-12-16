@@ -2,11 +2,17 @@
 
 import json
 import sqlite3
-from typing import Iterable
+from typing import Iterable, NamedTuple, Optional
 
 from comun_py.modelo import Carton, TipoJuego
 from servidor_py.bd.conexion_sqlite import ConexionSQLite
 from servidor_py.money import cents
+
+
+class RoundSettings(NamedTuple):
+    mode: TipoJuego
+    price: float
+    prize: float
 
 
 class RoundStore:
@@ -28,12 +34,18 @@ class RoundStore:
         ]
 
     @staticmethod
-    def start(mode: TipoJuego, price: float, prize: float) -> None:
-        with ConexionSQLite.transaction() as conn:
-            conn.execute(
-                "INSERT INTO active_round (id, mode, price_cents, prize_cents) VALUES (1, ?, ?, ?)",
-                (mode.name, cents(price), cents(prize)),
-            )
+    def save_settings(conn: sqlite3.Connection, settings: RoundSettings, *, started: bool) -> None:
+        cursor = conn.execute(
+            """INSERT INTO active_round (id, mode, price_cents, prize_cents, started)
+               VALUES (1, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET
+                   mode = excluded.mode, price_cents = excluded.price_cents,
+                   prize_cents = excluded.prize_cents, started = excluded.started
+               WHERE active_round.started = 0""",
+            (settings.mode.name, cents(settings.price), cents(settings.prize), started),
+        )
+        if not cursor.rowcount:
+            raise sqlite3.IntegrityError("La partida ya está en curso")
 
     @staticmethod
     def record_draw(number: int) -> None:
@@ -41,18 +53,21 @@ class RoundStore:
             conn.execute("INSERT INTO draws (number) VALUES (?)", (number,))
 
     @staticmethod
-    def load_game():
+    def load_game() -> Optional[tuple[RoundSettings, bool, list[int]]]:
         conn = ConexionSQLite.get_conexion()
         with ConexionSQLite._lock:
             game = conn.execute("SELECT * FROM active_round WHERE id = 1").fetchone()
             if game is None:
                 return None
             history = [row[0] for row in conn.execute("SELECT number FROM draws ORDER BY position")]
-        return TipoJuego[game["mode"]], game["price_cents"] / 100, game["prize_cents"] / 100, history
+        settings = RoundSettings(TipoJuego[game["mode"]], game["price_cents"] / 100, game["prize_cents"] / 100)
+        return settings, bool(game["started"]), history
 
     @staticmethod
     def clear(conn: sqlite3.Connection, keep_cards: bool = False) -> None:
         conn.execute("DELETE FROM draws")
-        conn.execute("DELETE FROM active_round")
-        if not keep_cards:
+        if keep_cards and conn.execute("SELECT 1 FROM active_cards LIMIT 1").fetchone():
+            conn.execute("UPDATE active_round SET started = 0")
+        else:
+            conn.execute("DELETE FROM active_round")
             conn.execute("DELETE FROM active_cards")
