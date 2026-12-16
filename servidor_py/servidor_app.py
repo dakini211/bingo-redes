@@ -1,5 +1,9 @@
 """Ventana principal del servidor."""
 
+import sqlite3
+from functools import partial
+from pathlib import Path
+from queue import SimpleQueue
 from tkinter import messagebox
 from typing import Optional
 
@@ -23,8 +27,8 @@ class ServidorApp(ctk.CTk):
         self._servidor: Optional[ServidorTCP] = None
         self._panel_control: Optional[PanelControl] = None
         self._panel_usuarios: Optional[PanelUsuarios] = None
+        self._eventos = SimpleQueue()
 
-        # Crear admin por defecto si la base de datos esta vacia
         ServidorTCP().inicializar_admin_por_defecto()
 
         self.title("Bingo LAN - Consola de Administración")
@@ -169,18 +173,29 @@ class ServidorApp(ctk.CTk):
         servidor = ServidorTCP(
             host="0.0.0.0",
             puerto=puerto,
-            on_log=lambda msg: self.after(0, lambda m=msg: self._manejar_log(m)),
-            on_clientes_cambio=lambda: self.after(0, self._manejar_cambio_clientes),
-            on_ganador=lambda info: self.after(0, lambda d=info: self._manejar_ganador(d)),
+            on_log=lambda msg: self._eventos.put(partial(self._manejar_log, msg)),
+            on_clientes_cambio=lambda: self._eventos.put(self._manejar_cambio_clientes),
+            on_ganador=lambda info: self._eventos.put(partial(self._manejar_ganador, info)),
         )
         try:
             servidor.iniciar()
+        except (sqlite3.Error, KeyError, ValueError):
+            self._lbl_login_error.configure(text="No se pudo recuperar la partida guardada.")
+            return
         except OSError as exc:
             self._lbl_login_error.configure(text=f"No se pudo abrir el puerto {puerto}: {exc}")
             return
 
         self._servidor = servidor
         self._mostrar_dashboard()
+        self._procesar_eventos()
+
+    def _procesar_eventos(self) -> None:
+        # El hilo de la ventana actualiza los controles sin bloquear las conexiones.
+        while not self._eventos.empty():
+            actualizar = self._eventos.get()
+            actualizar()
+        self.after(50, self._procesar_eventos)
 
     def _mostrar_dashboard(self) -> None:
         assert self._servidor is not None
@@ -411,7 +426,17 @@ class ServidorApp(ctk.CTk):
 
 
 def main() -> None:
-    app = ServidorApp()
+    try:
+        app = ServidorApp()
+    except sqlite3.Error as error:
+        ConexionSQLite.cerrar_conexion()
+        messagebox.showerror(
+            "No se pudo iniciar el servidor",
+            f"No se pudo preparar la base de datos en {Path(ConexionSQLite.URL_BD).absolute()}.\n\n"
+            "Comprueba que puedes escribir en esa carpeta y que otro servidor no esté usando la base.\n"
+            f"Detalle de SQLite: {error}",
+        )
+        raise SystemExit(1) from error
     app.mainloop()
 
 

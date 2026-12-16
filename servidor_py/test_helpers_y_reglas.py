@@ -293,7 +293,7 @@ class TestHelpersYReglasBingo(unittest.TestCase):
 
             servidor.iniciar_partida(TipoJuego.CUATRO_ESQUINAS)
             servidor.cambiar_modalidad(TipoJuego.DIAGONAL)
-            self.assertEqual(servidor.gestor.get_modalidad_activa(), TipoJuego.DIAGONAL)
+            self.assertEqual(servidor.gestor.get_modalidad_activa(), TipoJuego.CUATRO_ESQUINAS)
             self.assertEqual(servidor.contar_cartones_usuario("p3"), 2)
 
             # Reiniciar ronda conservando cartones mantiene los 2 cartones

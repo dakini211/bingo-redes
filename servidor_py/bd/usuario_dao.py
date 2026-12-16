@@ -2,10 +2,12 @@
 
 import hashlib
 import sqlite3
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
+from comun_py.modelo import Carton, Usuario
 from servidor_py.bd.conexion_sqlite import ConexionSQLite
-from comun_py.modelo import Usuario
+from servidor_py.bd.round_store import RoundSettings, RoundStore
+from servidor_py.money import LIMITE_CENTAVOS, cents
 
 
 class UsuarioDAO:
@@ -18,8 +20,10 @@ class UsuarioDAO:
             VALUES (?, ?, ?, ?, ?, ?)
         """
         try:
-            conn = ConexionSQLite.get_conexion()
-            with ConexionSQLite._lock:
+            saldo = cents(usuario.saldo)
+            if saldo < 0:
+                return False
+            with ConexionSQLite.transaction() as conn:
                 cursor = conn.execute(
                     sql,
                     (
@@ -27,13 +31,12 @@ class UsuarioDAO:
                         self._hash_password(password_plano),
                         usuario.nombre,
                         usuario.telefono,
-                        usuario.saldo,
+                        saldo / 100,
                         1 if usuario.es_admin else 0,
                     ),
                 )
-                conn.commit()
                 return cursor.rowcount > 0
-        except sqlite3.Error:
+        except (ValueError, sqlite3.Error):
             return False
 
     def validar_login(self, id_usuario: str, password_plano: str) -> Optional[Usuario]:
@@ -63,50 +66,70 @@ class UsuarioDAO:
     def actualizar_usuario(self, usuario: Usuario) -> bool:
         """Actualiza los datos editables de un usuario existente."""
         sql = "UPDATE usuarios SET nombre = ?, telefono = ?, saldo = ?, es_admin = ? WHERE id = ?"
-        conn = ConexionSQLite.get_conexion()
-        with ConexionSQLite._lock:
+        saldo = cents(usuario.saldo)
+        if saldo < 0:
+            return False
+        with ConexionSQLite.transaction() as conn:
             cursor = conn.execute(
                 sql,
-                (
-                    usuario.nombre,
-                    usuario.telefono,
-                    usuario.saldo,
-                    1 if usuario.es_admin else 0,
-                    usuario.id,
-                ),
+                (usuario.nombre, usuario.telefono, saldo / 100, int(usuario.es_admin), usuario.id),
             )
-            conn.commit()
             return cursor.rowcount > 0
 
-    def cobrar_cartones(self, id_usuario: str, monto: float) -> bool:
-        """Descuenta el monto de compra de forma atómica si el saldo es suficiente."""
-        if monto <= 0:
+    @staticmethod
+    def _modificar_saldo(conn: sqlite3.Connection, id_usuario: str, cambio_centavos: int) -> bool:
+        row = conn.execute("SELECT saldo FROM usuarios WHERE id = ?", (id_usuario,)).fetchone()
+        if row is None:
             return False
-        sql = "UPDATE usuarios SET saldo = saldo - ? WHERE id = ? AND saldo >= ?"
-        conn = ConexionSQLite.get_conexion()
-        with ConexionSQLite._lock:
-            cursor = conn.execute(sql, (monto, id_usuario, monto))
-            conn.commit()
-            return cursor.rowcount > 0
+        saldo = cents(row["saldo"], stored=True) + cambio_centavos
+        if not 0 <= saldo < LIMITE_CENTAVOS:
+            return False
+        conn.execute("UPDATE usuarios SET saldo = ? WHERE id = ?", (saldo / 100, id_usuario))
+        return True
 
-    def acreditar_premio(self, id_usuario: str, premio: float) -> bool:
-        """Acredita el monto de un premio al saldo del usuario ganador."""
-        if premio <= 0:
+    def cobrar_cartones(
+        self, id_usuario: str, monto: float, *, cards: Sequence[Carton] = (),
+        settings: Optional[RoundSettings] = None,
+    ) -> bool:
+        """El cobro se confirma solo si se guardan todos los cartones."""
+        costo = cents(monto)
+        if costo <= 0:
             return False
-        sql = "UPDATE usuarios SET saldo = saldo + ? WHERE id = ?"
-        conn = ConexionSQLite.get_conexion()
-        with ConexionSQLite._lock:
-            cursor = conn.execute(sql, (premio, id_usuario))
-            conn.commit()
-            return cursor.rowcount > 0
+        with ConexionSQLite.transaction() as conn:
+            if not self._modificar_saldo(conn, id_usuario, -costo):
+                return False
+            if settings is not None:
+                RoundStore.save_settings(conn, settings, started=False)
+            RoundStore.save_cards(conn, id_usuario, cards)
+            return True
+
+    def acreditar_premio(self, id_usuario: str, premio: float, *, winning_serial: Optional[str] = None) -> bool:
+        """Al pagar un bingo, el abono y el cierre se guardan en la misma transacción."""
+        abono = cents(premio)
+        if abono <= 0:
+            return False
+        with ConexionSQLite.transaction() as conn:
+            if winning_serial is not None:
+                carton_activo = conn.execute(
+                    "SELECT 1 FROM active_cards WHERE serial = ? AND player_id = ? "
+                    "AND EXISTS (SELECT 1 FROM active_round WHERE started = 1)",
+                    (winning_serial, id_usuario),
+                ).fetchone()
+                if not carton_activo:
+                    return False
+            if not self._modificar_saldo(conn, id_usuario, abono):
+                return False
+            if winning_serial is not None:
+                RoundStore.clear(conn)
+            return True
 
     def eliminar_usuario(self, id_usuario: str) -> bool:
-        """Elimina un usuario por su identificador."""
-        sql = "DELETE FROM usuarios WHERE id = ?"
-        conn = ConexionSQLite.get_conexion()
-        with ConexionSQLite._lock:
-            cursor = conn.execute(sql, (id_usuario,))
-            conn.commit()
+        with ConexionSQLite.transaction() as conn:
+            cursor = conn.execute(
+                "DELETE FROM usuarios WHERE id = ? "
+                "AND NOT EXISTS (SELECT 1 FROM active_cards WHERE player_id = ?)",
+                (id_usuario, id_usuario),
+            )
             return cursor.rowcount > 0
 
     def actualizar_password(self, id_usuario: str, password_plano: str) -> bool:
@@ -114,24 +137,13 @@ class UsuarioDAO:
         if not password_plano:
             return False
         sql = "UPDATE usuarios SET password = ? WHERE id = ?"
-        conn = ConexionSQLite.get_conexion()
-        with ConexionSQLite._lock:
+        with ConexionSQLite.transaction() as conn:
             cursor = conn.execute(sql, (self._hash_password(password_plano), id_usuario))
-            conn.commit()
             return cursor.rowcount > 0
 
     def ajustar_saldo(self, id_usuario: str, delta: float) -> bool:
-        """Ajusta el saldo de forma atómica evitando que quede negativo en cobros."""
-        conn = ConexionSQLite.get_conexion()
-        with ConexionSQLite._lock:
-            if delta < 0:
-                sql = "UPDATE usuarios SET saldo = saldo + ? WHERE id = ? AND saldo + ? >= 0"
-                cursor = conn.execute(sql, (delta, id_usuario, delta))
-            else:
-                sql = "UPDATE usuarios SET saldo = saldo + ? WHERE id = ?"
-                cursor = conn.execute(sql, (delta, id_usuario))
-            conn.commit()
-            return cursor.rowcount > 0
+        with ConexionSQLite.transaction() as conn:
+            return self._modificar_saldo(conn, id_usuario, cents(delta))
 
     @staticmethod
     def _mapear_usuario(row: sqlite3.Row) -> Usuario:
@@ -139,7 +151,7 @@ class UsuarioDAO:
             id=row["id"],
             nombre=row["nombre"],
             telefono=row["telefono"] or "",
-            saldo=float(row["saldo"]),
+            saldo=cents(row["saldo"], stored=True) / 100,
             es_admin=bool(row["es_admin"]),
         )
 

@@ -19,15 +19,28 @@ class GestorPartida:
         self._modalidad_activa: TipoJuego = TipoJuego.CARTON_LLENO
         self._partida_en_curso: bool = False
 
-    def iniciar_partida(self, modalidad: TipoJuego) -> None:
-        """Reinicia el biombo con 75 bolitas barajadas, limpia el historial y fija la modalidad."""
+    def iniciar_partida(self, modalidad: TipoJuego, *, historial: Optional[List[int]] = None) -> None:
+        """Baraja solo las bolitas que aún no han salido, incluso tras un reinicio."""
         with self._lock:
-            self._biombo = list(range(1, 76))
+            if self._partida_en_curso:
+                return
+            self._historial_ordenado = list(historial or [])
+            self._historial_conjunto = set(self._historial_ordenado)
+            self._biombo = [numero for numero in range(1, 76) if numero not in self._historial_conjunto]
             random.shuffle(self._biombo)
-            self._historial_ordenado.clear()
-            self._historial_conjunto.clear()
             self._modalidad_activa = modalidad
             self._partida_en_curso = True
+
+    def ver_siguiente_bolita(self) -> Optional[int]:
+        with self._lock:
+            return self._biombo[0] if self._partida_en_curso and self._biombo else None
+
+    def reiniciar_ronda(self) -> None:
+        with self._lock:
+            self._partida_en_curso = False
+            self._historial_conjunto.clear()
+            self._historial_ordenado.clear()
+            self._biombo.clear()
 
     def sacar_siguiente_bolita(self) -> int:
         """Extrae la siguiente bolita sin repetición y la registra; devuelve -1 si no hay."""
@@ -74,8 +87,8 @@ class GestorPartida:
 
     def set_modalidad_activa(self, modalidad: TipoJuego) -> None:
         """Actualiza la modalidad activa sin alterar cartones ni historial."""
-        if modalidad is not None:
-            with self._lock:
+        with self._lock:
+            if modalidad is not None and not self._partida_en_curso:
                 self._modalidad_activa = modalidad
 
     def is_partida_en_curso(self) -> bool:
