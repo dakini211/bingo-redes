@@ -29,9 +29,9 @@ class PanelControl(ctk.CTkFrame):
         self._mapa_modalidades = {m.value: m for m in TipoJuego}
         self._ultimas_bolitas: List[tema.BolitaCanvas] = []
         self._construir()
-        history = self._servidor.gestor.get_historial_ordenado()
         if self._servidor.gestor.is_partida_en_curso():
-            self._actualizar_visual_biombo(history, history[-1] if history else None)
+            historial = self._servidor.gestor.get_historial_ordenado()
+            self._actualizar_visual_biombo(historial, historial[-1] if historial else None)
         self.actualizar_controles()
         self.actualizar_jugadores()
 
@@ -208,15 +208,15 @@ class PanelControl(ctk.CTkFrame):
             corner_radius=5,
             height=34,
         )
-        mode = self._servidor.gestor.get_modalidad_activa()
-        self._combo_modalidad.set(mode.value)
+        modalidad = self._servidor.gestor.get_modalidad_activa()
+        self._combo_modalidad.set(modalidad.value)
         self._combo_modalidad.pack(fill="x")
 
         self._vista_patron = tema.VistaPatronModalidad(
             fila_mod,
             tamano=58,
             bg=tema.BG_INPUT,
-            modalidad=mode,
+            modalidad=modalidad,
         )
         self._vista_patron.grid(row=0, column=1, sticky="e", padx=(0, 10), pady=8)
 

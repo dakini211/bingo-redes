@@ -19,23 +19,23 @@ class GestorPartida:
         self._modalidad_activa: TipoJuego = TipoJuego.CARTON_LLENO
         self._partida_en_curso: bool = False
 
-    def iniciar_partida(self, modalidad: TipoJuego, *, history: Optional[List[int]] = None) -> None:
-        """After a restart, shuffle only the numbers that were never announced."""
+    def iniciar_partida(self, modalidad: TipoJuego, *, historial: Optional[List[int]] = None) -> None:
+        """Baraja solo las bolitas que aún no han salido, incluso tras un reinicio."""
         with self._lock:
             if self._partida_en_curso:
                 return
-            self._historial_ordenado = list(history or [])
+            self._historial_ordenado = list(historial or [])
             self._historial_conjunto = set(self._historial_ordenado)
-            self._biombo = [number for number in range(1, 76) if number not in self._historial_conjunto]
+            self._biombo = [numero for numero in range(1, 76) if numero not in self._historial_conjunto]
             random.shuffle(self._biombo)
             self._modalidad_activa = modalidad
             self._partida_en_curso = True
 
-    def next_number(self) -> Optional[int]:
+    def ver_siguiente_bolita(self) -> Optional[int]:
         with self._lock:
             return self._biombo[0] if self._partida_en_curso and self._biombo else None
 
-    def reset_round(self) -> None:
+    def reiniciar_ronda(self) -> None:
         with self._lock:
             self._partida_en_curso = False
             self._historial_conjunto.clear()

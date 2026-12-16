@@ -7,7 +7,7 @@ from typing import List, Optional, Sequence
 from comun_py.modelo import Carton, Usuario
 from servidor_py.bd.conexion_sqlite import ConexionSQLite
 from servidor_py.bd.round_store import RoundSettings, RoundStore
-from servidor_py.money import cents
+from servidor_py.money import LIMITE_CENTAVOS, cents
 
 
 class UsuarioDAO:
@@ -20,8 +20,8 @@ class UsuarioDAO:
             VALUES (?, ?, ?, ?, ?, ?)
         """
         try:
-            balance = cents(usuario.saldo)
-            if balance < 0:
+            saldo = cents(usuario.saldo)
+            if saldo < 0:
                 return False
             with ConexionSQLite.transaction() as conn:
                 cursor = conn.execute(
@@ -31,7 +31,7 @@ class UsuarioDAO:
                         self._hash_password(password_plano),
                         usuario.nombre,
                         usuario.telefono,
-                        balance / 100,
+                        saldo / 100,
                         1 if usuario.es_admin else 0,
                     ),
                 )
@@ -66,36 +66,37 @@ class UsuarioDAO:
     def actualizar_usuario(self, usuario: Usuario) -> bool:
         """Actualiza los datos editables de un usuario existente."""
         sql = "UPDATE usuarios SET nombre = ?, telefono = ?, saldo = ?, es_admin = ? WHERE id = ?"
-        balance = cents(usuario.saldo)
-        if balance < 0:
+        saldo = cents(usuario.saldo)
+        if saldo < 0:
             return False
         with ConexionSQLite.transaction() as conn:
             cursor = conn.execute(
                 sql,
-                (usuario.nombre, usuario.telefono, balance / 100, int(usuario.es_admin), usuario.id),
+                (usuario.nombre, usuario.telefono, saldo / 100, int(usuario.es_admin), usuario.id),
             )
             return cursor.rowcount > 0
 
     @staticmethod
-    def _change_balance(conn: sqlite3.Connection, player_id: str, delta_cents: int) -> bool:
-        row = conn.execute("SELECT saldo FROM usuarios WHERE id = ?", (player_id,)).fetchone()
+    def _modificar_saldo(conn: sqlite3.Connection, id_usuario: str, cambio_centavos: int) -> bool:
+        row = conn.execute("SELECT saldo FROM usuarios WHERE id = ?", (id_usuario,)).fetchone()
         if row is None:
             return False
-        balance = cents(row["saldo"], stored=True) + delta_cents
-        if not 0 <= balance < 10**15:
+        saldo = cents(row["saldo"], stored=True) + cambio_centavos
+        if not 0 <= saldo < LIMITE_CENTAVOS:
             return False
-        conn.execute("UPDATE usuarios SET saldo = ? WHERE id = ?", (balance / 100, player_id))
+        conn.execute("UPDATE usuarios SET saldo = ? WHERE id = ?", (saldo / 100, id_usuario))
         return True
 
     def cobrar_cartones(
         self, id_usuario: str, monto: float, *, cards: Sequence[Carton] = (),
         settings: Optional[RoundSettings] = None,
     ) -> bool:
-        cost = cents(monto)
-        if cost <= 0:
+        """El cobro se confirma solo si se guardan todos los cartones."""
+        costo = cents(monto)
+        if costo <= 0:
             return False
         with ConexionSQLite.transaction() as conn:
-            if not self._change_balance(conn, id_usuario, -cost):
+            if not self._modificar_saldo(conn, id_usuario, -costo):
                 return False
             if settings is not None:
                 RoundStore.save_settings(conn, settings, started=False)
@@ -103,19 +104,20 @@ class UsuarioDAO:
             return True
 
     def acreditar_premio(self, id_usuario: str, premio: float, *, winning_serial: Optional[str] = None) -> bool:
-        award = cents(premio)
-        if award <= 0:
+        """Al pagar un bingo, el abono y el cierre se guardan en la misma transacción."""
+        abono = cents(premio)
+        if abono <= 0:
             return False
         with ConexionSQLite.transaction() as conn:
             if winning_serial is not None:
-                eligible = conn.execute(
+                carton_activo = conn.execute(
                     "SELECT 1 FROM active_cards WHERE serial = ? AND player_id = ? "
                     "AND EXISTS (SELECT 1 FROM active_round WHERE started = 1)",
                     (winning_serial, id_usuario),
                 ).fetchone()
-                if not eligible:
+                if not carton_activo:
                     return False
-            if not self._change_balance(conn, id_usuario, award):
+            if not self._modificar_saldo(conn, id_usuario, abono):
                 return False
             if winning_serial is not None:
                 RoundStore.clear(conn)
@@ -141,7 +143,7 @@ class UsuarioDAO:
 
     def ajustar_saldo(self, id_usuario: str, delta: float) -> bool:
         with ConexionSQLite.transaction() as conn:
-            return self._change_balance(conn, id_usuario, cents(delta))
+            return self._modificar_saldo(conn, id_usuario, cents(delta))
 
     @staticmethod
     def _mapear_usuario(row: sqlite3.Row) -> Usuario:

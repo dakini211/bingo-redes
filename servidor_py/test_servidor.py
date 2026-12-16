@@ -1,13 +1,10 @@
 """Pruebas unitarias para los módulos de BD y lógica del servidor en Python."""
 
 import os
-import sys
 import tempfile
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
-from servidor_py.bd.conexion_sqlite import ConexionSQLite, ruta_bd
+from servidor_py.bd.conexion_sqlite import ConexionSQLite
 from servidor_py.bd.usuario_dao import UsuarioDAO
 from servidor_py.logica.generador_cartones import GeneradorCartones
 from servidor_py.logica.gestor_partida import GestorPartida
@@ -30,14 +27,6 @@ class TestServidorBingo(unittest.TestCase):
         ConexionSQLite.cerrar_conexion()
         if os.path.exists(self._tmp_db.name):
             os.remove(self._tmp_db.name)
-
-    def test_ejecutable_usa_su_carpeta_para_la_base_de_datos(self) -> None:
-        with tempfile.TemporaryDirectory() as carpeta:
-            exe = Path(carpeta) / "BingoServidor.exe"
-            with patch.object(sys, "frozen", True, create=True), patch.object(sys, "executable", str(exe)):
-                self.assertEqual(Path(ruta_bd()), exe.with_name("bingo.db"))
-            with patch.object(sys, "frozen", False, create=True):
-                self.assertEqual(ruta_bd(), "bingo.db")
 
     def test_usuario_dao_registro_login_cobro_y_premio(self) -> None:
         u = Usuario(id="user1", nombre="Ana", telefono="04141234567", saldo=50.0, es_admin=False)

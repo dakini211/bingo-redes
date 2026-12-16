@@ -1,17 +1,20 @@
-"""Keep the existing dollar-based UI and SQLite format, but calculate in cents."""
+"""Convierte importes a centavos para calcular cobros y premios con enteros."""
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
+# Con este límite, el campo REAL de SQLite conserva los centavos de cada saldo.
+LIMITE_CENTAVOS = 10**15
 
-def cents(value, *, stored=False) -> int:
+
+def cents(value, *, stored: bool = False) -> int:
     try:
-        amount = Decimal(str(value))
+        monto = Decimal(str(value))
     except InvalidOperation as exc:
-        raise ValueError("Invalid amount") from exc
-    # Leave enough precision for a cent to survive a SQLite REAL round trip.
-    if not amount.is_finite() or amount.copy_abs() >= 10**13:
-        raise ValueError("Amount outside supported range")
-    rounded = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    if not stored and amount != rounded:
-        raise ValueError("Use at most two decimal places")
-    return int(rounded * 100)
+        raise ValueError("Monto inválido") from exc
+    if not monto.is_finite() or monto.copy_abs() >= LIMITE_CENTAVOS // 100:
+        raise ValueError("Monto fuera de rango")
+    # Solo se redondean saldos guardados que puedan arrastrar decimales residuales.
+    redondeado = monto.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if not stored and monto != redondeado:
+        raise ValueError("Usa como máximo dos decimales")
+    return int(redondeado * 100)

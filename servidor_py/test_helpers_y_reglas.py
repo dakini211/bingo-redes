@@ -286,7 +286,7 @@ class TestHelpersYReglasBingo(unittest.TestCase):
             self.assertTrue(ev_cartones1.wait(timeout=2.0))
             self.assertEqual(servidor.contar_cartones_usuario("p3"), 2)
 
-            # Players keep their cards when selecting the pattern before the game.
+            # Cambiar modalidad antes y durante la partida NO quita cartones
             servidor.cambiar_modalidad(TipoJuego.CUATRO_ESQUINAS)
             self.assertTrue(ev_config_mod.wait(timeout=2.0))
             self.assertEqual(servidor.contar_cartones_usuario("p3"), 2)

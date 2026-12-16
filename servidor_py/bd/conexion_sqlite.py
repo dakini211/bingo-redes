@@ -64,8 +64,8 @@ class ConexionSQLite:
                 )
             """)
             # Las filas de la versión anterior siempre eran partidas iniciadas.
-            columns = {row["name"] for row in conn.execute("PRAGMA table_info(active_round)")}
-            if "started" not in columns:
+            columnas = {row["name"] for row in conn.execute("PRAGMA table_info(active_round)")}
+            if "started" not in columnas:
                 conn.execute(
                     "ALTER TABLE active_round ADD COLUMN started INTEGER NOT NULL "
                     "DEFAULT 1 CHECK (started IN (0, 1))"
@@ -80,7 +80,7 @@ class ConexionSQLite:
     @classmethod
     @contextmanager
     def transaction(cls):
-        """Reserve the write lock before reading balances or changing a round."""
+        """Reserva la escritura antes de leer el saldo para evitar cobros simultáneos."""
         conn = cls.get_conexion()
         with cls._lock, conn:
             conn.execute("BEGIN IMMEDIATE")

@@ -75,13 +75,13 @@ class ServidorTCP:
         self._server_socket: Optional[socket.socket] = None
         self._ejecutando = False
         self._sesiones_lock = threading.Lock()
-        # A purchase, a draw and a claim cannot change the same round at once.
-        self._round_lock = threading.Lock()
+        # Cada compra, extracción o canto termina antes de procesar el siguiente.
+        self._ronda_lock = threading.Lock()
         self._sesiones: Dict[str, SesionCliente] = {}  # id_usuario -> SesionCliente
         self._duenos_carton: Dict[str, str] = {}       # serial -> id_usuario
 
     def inicializar_admin_por_defecto(self) -> None:
-        """Crea el superusuario admin/admin123 y 3 jugadores de prueba si no existen en BD."""
+        """Crea la cuenta inicial si aún no hay un administrador."""
         usuarios = self.dao.listar_usuarios()
         if not any(u.es_admin for u in usuarios):
             admin = Usuario(
@@ -92,15 +92,6 @@ class ServidorTCP:
                 es_admin=True,
             )
             self.dao.registrar_usuario(admin, "admin123")
-
-        jugadores_defecto = [
-            Usuario(id="jugador1", nombre="Jugador 1", telefono="04140000001", saldo=100.0, es_admin=False),
-            Usuario(id="jugador2", nombre="Jugador 2", telefono="04140000002", saldo=100.0, es_admin=False),
-            Usuario(id="jugador3", nombre="Jugador 3", telefono="04140000003", saldo=100.0, es_admin=False),
-        ]
-        for jugador in jugadores_defecto:
-            if self.dao.obtener_por_id(jugador.id) is None:
-                self.dao.registrar_usuario(jugador, "1234")
 
     def contar_cartones_usuario(self, id_usuario: str) -> int:
         """Devuelve la cantidad de cartones asignados al usuario en la ronda actual."""
@@ -139,26 +130,25 @@ class ServidorTCP:
             )
         )
 
-    def _guardar_configuracion_venta(self, settings: RoundSettings) -> None:
-        # Ya hay cartones cobrados. Recuperar también las condiciones de la venta.
+    def _guardar_configuracion_venta(self, condiciones: RoundSettings) -> None:
+        # Desde la primera compra, un reinicio debe conservar las condiciones de venta.
         if self.total_cartones_vendidos():
             with ConexionSQLite.transaction() as conn:
-                RoundStore.save_settings(conn, settings, started=False)
+                RoundStore.save_settings(conn, condiciones, started=False)
 
     def configurar_montos(self, precio: float, premio: float) -> None:
-        with self._round_lock:
+        with self._ronda_lock:
             if self.gestor.is_partida_en_curso():
                 return
             if cents(precio) <= 0 or cents(premio) <= 0:
                 raise ValueError("Los montos deben ser positivos.")
-            if (precio, premio) != (self.precio_carton, self.premio_partida):
-                self._guardar_configuracion_venta(
-                    RoundSettings(self.gestor.get_modalidad_activa(), precio, premio)
-                )
-                self.precio_carton, self.premio_partida = precio, premio
+            if (precio, premio) == (self.precio_carton, self.premio_partida):
+                return
+            self._guardar_configuracion_venta(RoundSettings(self.gestor.get_modalidad_activa(), precio, premio))
+            self.precio_carton, self.premio_partida = precio, premio
 
     def cambiar_modalidad(self, modalidad: TipoJuego) -> None:
-        with self._round_lock:
+        with self._ronda_lock:
             if modalidad is None or self.gestor.is_partida_en_curso():
                 return
             self._guardar_configuracion_venta(RoundSettings(modalidad, self.precio_carton, self.premio_partida))
@@ -166,11 +156,11 @@ class ServidorTCP:
             self._on_log(f"Modalidad cambiada a: {modalidad.value} (cartones conservados)")
             self.notificar_config_partida()
 
-    def delete_player(self, player_id: str) -> bool:
-        with self._round_lock:
-            if not self.dao.eliminar_usuario(player_id):
+    def delete_player(self, id_usuario: str) -> bool:
+        with self._ronda_lock:
+            if not self.dao.eliminar_usuario(id_usuario):
                 return False
-            self.desconectar_usuario(player_id, "Tu cuenta fue eliminada por el administrador.")
+            self.desconectar_usuario(id_usuario, "Tu cuenta fue eliminada por el administrador.")
             return True
 
     def desconectar_usuario(self, id_usuario: str, motivo: str = "Sesión cerrada por el administrador") -> bool:
@@ -197,15 +187,18 @@ class ServidorTCP:
         self._on_clientes_cambio()
         return enviado
 
+    def _limpiar_cartones(self) -> None:
+        self.gestor.limpiar_cartones()
+        with self._sesiones_lock:
+            self._duenos_carton.clear()
+
     def reiniciar_ronda(self, conservar_cartones: bool = False) -> None:
-        with self._round_lock:
+        with self._ronda_lock:
             with ConexionSQLite.transaction() as conn:
                 RoundStore.clear(conn, keep_cards=conservar_cartones)
-            self.gestor.reset_round()
+            self.gestor.reiniciar_ronda()
             if not conservar_cartones:
-                self.gestor.limpiar_cartones()
-                with self._sesiones_lock:
-                    self._duenos_carton.clear()
+                self._limpiar_cartones()
                 self._on_log("Nueva ronda preparada. Cartones reiniciados.")
             else:
                 self._on_log("Tablero reiniciado. Cartones de los jugadores conservados.")
@@ -224,21 +217,22 @@ class ServidorTCP:
                 )
             )
 
-    def _restore_round(self) -> None:
-        for player_id, card in RoundStore.load_cards():
-            self.gestor.registrar_carton(card)
-            self._duenos_carton[card.serial] = player_id
+    def _recuperar_ronda(self) -> None:
+        for id_usuario, carton in RoundStore.load_cards():
+            self.gestor.registrar_carton(carton)
+            self._duenos_carton[carton.serial] = id_usuario
 
-        game = RoundStore.load_game()
-        if game:
-            settings, started, history = game
-            self.precio_carton, self.premio_partida = settings.price, settings.prize
-            if started:
-                self.gestor.iniciar_partida(settings.mode, history=history)
-                self._on_log(f"Partida recuperada con {len(history)} bolitas cantadas.")
-            else:
-                self.gestor.set_modalidad_activa(settings.mode)
-                self._on_log("Venta recuperada. La partida aún no ha comenzado.")
+        ronda = RoundStore.load_game()
+        if ronda is None:
+            return
+        condiciones, iniciada, historial = ronda
+        self.precio_carton, self.premio_partida = condiciones.price, condiciones.prize
+        if iniciada:
+            self.gestor.iniciar_partida(condiciones.mode, historial=historial)
+            self._on_log(f"Partida recuperada con {len(historial)} bolitas cantadas.")
+        else:
+            self.gestor.set_modalidad_activa(condiciones.mode)
+            self._on_log("Venta recuperada. La partida aún no ha comenzado.")
 
     def iniciar(self) -> None:
         """Abre el socket TCP en 0.0.0.0 y comienza a aceptar clientes en un hilo daemon."""
@@ -249,7 +243,7 @@ class ServidorTCP:
         self._server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             self._server_socket.bind((self.host, self.puerto))
-            self._restore_round()
+            self._recuperar_ronda()
             self._server_socket.listen(16)
         except Exception:
             self._server_socket.close()
@@ -271,18 +265,18 @@ class ServidorTCP:
                 pass
             self._server_socket = None
 
-        with self._round_lock, self._sesiones_lock:
+        with self._ronda_lock, self._sesiones_lock:
             for sesion in list(self._sesiones.values()):
                 sesion.cerrar()
             self._sesiones.clear()
 
     def iniciar_partida(self, modalidad: TipoJuego) -> None:
-        with self._round_lock:
+        with self._ronda_lock:
             if self.gestor.is_partida_en_curso():
                 return
-            settings = RoundSettings(modalidad, self.precio_carton, self.premio_partida)
+            condiciones = RoundSettings(modalidad, self.precio_carton, self.premio_partida)
             with ConexionSQLite.transaction() as conn:
-                RoundStore.save_settings(conn, settings, started=True)
+                RoundStore.save_settings(conn, condiciones, started=True)
             self.gestor.iniciar_partida(modalidad)
             self._on_log(f"Partida iniciada - Modalidad: {modalidad.value}")
             self.broadcast(
@@ -293,21 +287,22 @@ class ServidorTCP:
             )
 
     def sacar_y_enviar_bolita(self) -> int:
-        with self._round_lock:
-            number = self.gestor.next_number()
-            if number is None:
-                # Players may still be waiting for automatic marking or bingo.
+        with self._ronda_lock:
+            bolita = self.gestor.ver_siguiente_bolita()
+            if bolita is None:
+                # Tras la última bolita aún se puede cantar bingo.
                 return -1
-            RoundStore.record_draw(number)
+            # Si el registro falla, la bolita permanece en el biombo.
+            RoundStore.record_draw(bolita)
             self.gestor.sacar_siguiente_bolita()
-            self._on_log(f"Bolita cantada: {number}")
+            self._on_log(f"Bolita cantada: {bolita}")
             self.broadcast(
                 Mensaje.crear(
                     TipoMensaje.BOLITA,
-                    {"numero": number, "historial": self.gestor.get_historial_ordenado()},
+                    {"numero": bolita, "historial": self.gestor.get_historial_ordenado()},
                 )
             )
-            return number
+            return bolita
 
     def broadcast(self, mensaje: Mensaje) -> None:
         """Envía un mensaje a todos los clientes autenticados."""
@@ -344,7 +339,7 @@ class ServidorTCP:
                         continue
                     try:
                         mensaje = Mensaje.desde_json(linea)
-                        with self._round_lock:
+                        with self._ronda_lock:
                             if not self._ejecutando:
                                 break
                             self._procesar_mensaje(sesion, mensaje)
@@ -483,10 +478,10 @@ class ServidorTCP:
             )
             return
 
-        cost = cantidad * cents(self.precio_carton)
+        costo_total = cantidad * cents(self.precio_carton) / 100
         cartones = [GeneradorCartones.generar_carton() for _ in range(cantidad)]
-        settings = RoundSettings(self.gestor.get_modalidad_activa(), self.precio_carton, self.premio_partida)
-        if not self.dao.cobrar_cartones(sesion.usuario.id, cost / 100, cards=cartones, settings=settings):
+        condiciones = RoundSettings(self.gestor.get_modalidad_activa(), self.precio_carton, self.premio_partida)
+        if not self.dao.cobrar_cartones(sesion.usuario.id, costo_total, cards=cartones, settings=condiciones):
             sesion.enviar(Mensaje.crear(TipoMensaje.ERROR, {"mensaje": "Saldo insuficiente para comprar cartones"}))
             return
 
@@ -533,13 +528,13 @@ class ServidorTCP:
             return
 
         try:
-            paid = self.dao.acreditar_premio(
+            pagado = self.dao.acreditar_premio(
                 sesion.usuario.id, self.premio_partida, winning_serial=serial
             )
         except sqlite3.Error:
-            paid = False
+            pagado = False
 
-        if not paid:
+        if not pagado:
             self._on_log("No se pudo acreditar el premio. La partida sigue activa.")
             sesion.enviar(Mensaje.crear(TipoMensaje.ERROR, {
                 "codigo": "PAYOUT_FAILED",
@@ -548,9 +543,7 @@ class ServidorTCP:
             return
 
         self.gestor.finalizar_partida()
-        self.gestor.limpiar_cartones()
-        with self._sesiones_lock:
-            self._duenos_carton.clear()
+        self._limpiar_cartones()
 
         actualizado = self.dao.obtener_por_id(sesion.usuario.id)
         if actualizado:

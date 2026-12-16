@@ -1,4 +1,4 @@
-"""Durable state of the current game. Card sales and payouts share a transaction with balances."""
+"""Guarda los cartones, las condiciones de venta y el orden del sorteo en SQLite."""
 
 import json
 import sqlite3
@@ -35,6 +35,7 @@ class RoundStore:
 
     @staticmethod
     def save_settings(conn: sqlite3.Connection, settings: RoundSettings, *, started: bool) -> None:
+        # La fila única admite cambios durante la venta. El sorteo fija sus valores.
         cursor = conn.execute(
             """INSERT INTO active_round (id, mode, price_cents, prize_cents, started)
                VALUES (1, ?, ?, ?, ?)

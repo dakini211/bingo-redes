@@ -27,9 +27,8 @@ class ServidorApp(ctk.CTk):
         self._servidor: Optional[ServidorTCP] = None
         self._panel_control: Optional[PanelControl] = None
         self._panel_usuarios: Optional[PanelUsuarios] = None
-        self._events = SimpleQueue()
+        self._eventos = SimpleQueue()
 
-        # Crear admin por defecto si la base de datos esta vacia
         ServidorTCP().inicializar_admin_por_defecto()
 
         self.title("Bingo LAN - Consola de Administración")
@@ -174,9 +173,9 @@ class ServidorApp(ctk.CTk):
         servidor = ServidorTCP(
             host="0.0.0.0",
             puerto=puerto,
-            on_log=lambda msg: self._events.put(partial(self._manejar_log, msg)),
-            on_clientes_cambio=lambda: self._events.put(self._manejar_cambio_clientes),
-            on_ganador=lambda info: self._events.put(partial(self._manejar_ganador, info)),
+            on_log=lambda msg: self._eventos.put(partial(self._manejar_log, msg)),
+            on_clientes_cambio=lambda: self._eventos.put(self._manejar_cambio_clientes),
+            on_ganador=lambda info: self._eventos.put(partial(self._manejar_ganador, info)),
         )
         try:
             servidor.iniciar()
@@ -189,14 +188,14 @@ class ServidorApp(ctk.CTk):
 
         self._servidor = servidor
         self._mostrar_dashboard()
-        self._process_events()
+        self._procesar_eventos()
 
-    def _process_events(self) -> None:
-        # Socket threads must never wait for the window while holding the round lock.
-        while not self._events.empty():
-            callback = self._events.get()
-            callback()
-        self.after(50, self._process_events)
+    def _procesar_eventos(self) -> None:
+        # El hilo de la ventana actualiza los controles sin bloquear las conexiones.
+        while not self._eventos.empty():
+            actualizar = self._eventos.get()
+            actualizar()
+        self.after(50, self._procesar_eventos)
 
     def _mostrar_dashboard(self) -> None:
         assert self._servidor is not None

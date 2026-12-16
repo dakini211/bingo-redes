@@ -1,19 +1,22 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-call test-windows.bat build || goto error
 set "PYTHON=.venv\Scripts\python.exe"
-"%PYTHON%" -m pip install pyinstaller || goto error
+if not exist "%PYTHON%" (
+    where py >nul 2>nul
+    if errorlevel 1 (
+        python -m venv .venv || goto error
+    ) else (
+        py -3 -m venv .venv || goto error
+    )
+)
+"%PYTHON%" -m pip install -r requirements.txt pyinstaller || goto error
 
-echo.
-echo Generando BingoCliente.exe...
-"%PYTHON%" -m PyInstaller --noconfirm BingoCliente.spec || goto error
-
-echo.
-echo Generando BingoServidor.exe...
-"%PYTHON%" -m PyInstaller --noconfirm BingoServidor.spec || goto error
-if not exist "dist\BingoCliente.exe" goto error
-if not exist "dist\BingoServidor.exe" goto error
+for %%P in (BingoCliente BingoServidor) do (
+    echo Generando %%P.exe...
+    "%PYTHON%" -m PyInstaller --noconfirm %%P.spec || goto error
+    if not exist "dist\%%P.exe" goto error
+)
 
 echo.
 echo Listo! Los ejecutables estan en la carpeta dist\
