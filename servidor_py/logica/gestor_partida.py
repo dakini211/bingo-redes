@@ -72,6 +72,12 @@ class GestorPartida:
         with self._lock:
             return self._modalidad_activa
 
+    def set_modalidad_activa(self, modalidad: TipoJuego) -> None:
+        """Actualiza la modalidad activa sin alterar cartones ni historial."""
+        if modalidad is not None:
+            with self._lock:
+                self._modalidad_activa = modalidad
+
     def is_partida_en_curso(self) -> bool:
         with self._lock:
             return self._partida_en_curso

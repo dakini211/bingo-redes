@@ -34,6 +34,10 @@ class SesionCliente:
 
     def cerrar(self) -> None:
         try:
+            self.conn.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
             self.conn.close()
         except OSError:
             pass
@@ -115,16 +119,28 @@ class ServidorTCP:
         return cartones
 
     def notificar_config_partida(self) -> None:
-        """Difunde precio por cartón y premio actual a todos los clientes conectados."""
+        """Difunde precio por cartón, premio actual y modalidad a todos los clientes conectados."""
+        modalidad = self.gestor.get_modalidad_activa()
         self.broadcast(
             Mensaje.crear(
                 TipoMensaje.CONFIG_PARTIDA,
                 {
                     "precio_carton": float(self.precio_carton),
                     "premio_partida": float(self.premio_partida),
+                    "modalidad": modalidad.name,
+                    "descripcion": modalidad.value,
+                    "partida_en_curso": self.gestor.is_partida_en_curso(),
                 },
             )
         )
+
+    def cambiar_modalidad(self, modalidad: TipoJuego) -> None:
+        """Cambia la modalidad de juego sin borrar los cartones comprados por los jugadores."""
+        if modalidad is None:
+            return
+        self.gestor.set_modalidad_activa(modalidad)
+        self._on_log(f"Modalidad cambiada a: {modalidad.value} (cartones conservados)")
+        self.notificar_config_partida()
 
     def desconectar_usuario(self, id_usuario: str, motivo: str = "Sesión cerrada por el administrador") -> bool:
         """Desconecta activamente la sesión TCP de un usuario si está conectado."""
@@ -149,21 +165,28 @@ class ServidorTCP:
         self._on_clientes_cambio()
         return enviado
 
-    def reiniciar_ronda(self) -> None:
-        """Finaliza la partida si sigue activa, limpia cartones y reinicia la ronda."""
+    def reiniciar_ronda(self, conservar_cartones: bool = False) -> None:
+        """Finaliza la partida si sigue activa y prepara una nueva ronda (opcionalmente conservando cartones)."""
         if self.gestor.is_partida_en_curso():
             self.gestor.finalizar_partida()
-        self.gestor.limpiar_cartones()
-        with self._sesiones_lock:
-            self._duenos_carton.clear()
-        self._on_log("Nueva ronda preparada. Cartones reiniciados.")
+        if not conservar_cartones:
+            self.gestor.limpiar_cartones()
+            with self._sesiones_lock:
+                self._duenos_carton.clear()
+            self._on_log("Nueva ronda preparada. Cartones reiniciados.")
+        else:
+            self._on_log("Tablero reiniciado. Cartones de los jugadores conservados.")
         self._on_clientes_cambio()
+        modalidad = self.gestor.get_modalidad_activa()
         self.broadcast(
             Mensaje.crear(
                 TipoMensaje.NUEVA_RONDA,
                 {
                     "precio_carton": float(self.precio_carton),
                     "premio_partida": float(self.premio_partida),
+                    "limpiar_cartones": not conservar_cartones,
+                    "modalidad": modalidad.name,
+                    "descripcion": modalidad.value,
                 },
             )
         )
@@ -222,8 +245,12 @@ class ServidorTCP:
             )
         elif self.gestor.is_partida_en_curso():
             self.gestor.finalizar_partida()
+            self.gestor.limpiar_cartones()
+            with self._sesiones_lock:
+                self._duenos_carton.clear()
             mensaje_fin = "Se agotaron las 75 bolitas sin ganador. La partida ha finalizado."
             self._on_log(mensaje_fin)
+            self._on_clientes_cambio()
             self.broadcast(Mensaje.crear(TipoMensaje.ERROR, {"mensaje": mensaje_fin}))
         return bolita
 
@@ -242,6 +269,10 @@ class ServidorTCP:
         while self._ejecutando and self._server_socket:
             try:
                 conn, addr = self._server_socket.accept()
+                try:
+                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                except OSError:
+                    pass
                 sesion = SesionCliente(conn, addr)
                 hilo = threading.Thread(target=self._atender_cliente, args=(sesion,), daemon=True)
                 hilo.start()
@@ -306,22 +337,35 @@ class ServidorTCP:
             )
             return
 
+        sesion_anterior: Optional[SesionCliente] = None
         with self._sesiones_lock:
-            if usuario.id in self._sesiones:
-                sesion.enviar(Mensaje.crear(TipoMensaje.LOGIN_ERROR, {"mensaje": "El usuario ya tiene una sesión activa"}))
-                return
+            sesion_anterior = self._sesiones.get(usuario.id)
             sesion.usuario = usuario
             self._sesiones[usuario.id] = sesion
+
+        if sesion_anterior is not None and sesion_anterior is not sesion:
+            self._on_log(f"Reconexión detectada para {usuario.id}: cerrando sesión anterior.")
+            sesion_anterior.enviar(
+                Mensaje.crear(
+                    TipoMensaje.ERROR,
+                    {"mensaje": "Se inició sesión con tu cuenta desde otra conexión."},
+                )
+            )
+            sesion_anterior.cerrar()
 
         self._on_log(f"Usuario conectado: {usuario.id} ({usuario.nombre})")
         self._on_clientes_cambio()
         sesion.enviar(Mensaje.crear(TipoMensaje.LOGIN_OK, usuario))
+        modalidad_actual = self.gestor.get_modalidad_activa()
         sesion.enviar(
             Mensaje.crear(
                 TipoMensaje.CONFIG_PARTIDA,
                 {
                     "precio_carton": float(self.precio_carton),
                     "premio_partida": float(self.premio_partida),
+                    "modalidad": modalidad_actual.name,
+                    "descripcion": modalidad_actual.value,
+                    "partida_en_curso": self.gestor.is_partida_en_curso(),
                 },
             )
         )
@@ -448,8 +492,12 @@ class ServidorTCP:
 
     def _desconectar_sesion(self, sesion: SesionCliente) -> None:
         if sesion.usuario is not None:
+            removida = False
             with self._sesiones_lock:
-                self._sesiones.pop(sesion.usuario.id, None)
-            self._on_log(f"Usuario desconectado: {sesion.usuario.id}")
-            self._on_clientes_cambio()
+                if self._sesiones.get(sesion.usuario.id) is sesion:
+                    self._sesiones.pop(sesion.usuario.id, None)
+                    removida = True
+            if removida:
+                self._on_log(f"Usuario desconectado: {sesion.usuario.id}")
+                self._on_clientes_cambio()
         sesion.cerrar()

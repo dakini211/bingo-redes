@@ -366,6 +366,7 @@ class PanelControl(ctk.CTkFrame):
     def _al_cambiar_modalidad(self, valor: str) -> None:
         modalidad = self._mapa_modalidades.get(valor, TipoJuego.CARTON_LLENO)
         self._vista_patron.actualizar(modalidad)
+        self._servidor.cambiar_modalidad(modalidad)
 
     def _aplicar_montos(self) -> bool:
         try:
@@ -419,8 +420,23 @@ class PanelControl(ctk.CTkFrame):
         self._on_estado_cambio()
 
     def _nueva_ronda(self) -> None:
+        conservar_cartones = False
+        total_cartones = self._servidor.total_cartones_vendidos()
+        if total_cartones > 0:
+            respuesta = messagebox.askyesnocancel(
+                "Cartones activos en sala",
+                f"Hay {total_cartones} cartón(es) comprado(s) en esta ronda.\n"
+                "¿Deseas CONSERVAR los cartones de los jugadores?\n\n"
+                "• Sí: Reinicia el tablero pero conserva los cartones comprados.\n"
+                "• No: Borra todos los cartones y abre compras desde cero.\n"
+                "• Cancelar: No hacer cambios.",
+            )
+            if respuesta is None:
+                return
+            conservar_cartones = bool(respuesta)
+
         self._aplicar_montos()
-        self._servidor.reiniciar_ronda()
+        self._servidor.reiniciar_ronda(conservar_cartones=conservar_cartones)
         self._tablero.reiniciar()
         self._bolita_hero.actualizar(None, resaltado=False)
         for canvas in self._ultimas_bolitas:
@@ -486,7 +502,8 @@ class PanelControl(ctk.CTkFrame):
                 border_width=1,
                 text_color_disabled=tema.TEXT_MUTED,
             )
-        self._combo_modalidad.configure(state="disabled" if en_curso else "normal")
+        # Permitir cambiar modalidad en cualquier momento sin quitar cartones
+        self._combo_modalidad.configure(state="normal")
         self._entry_precio.configure(state="disabled" if en_curso else "normal")
         self._entry_premio.configure(state="disabled" if en_curso else "normal")
         self._btn_aplicar_montos.configure(state="disabled" if en_curso else "normal")

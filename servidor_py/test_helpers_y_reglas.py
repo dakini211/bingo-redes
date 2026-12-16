@@ -250,6 +250,85 @@ class TestHelpersYReglasBingo(unittest.TestCase):
             cli2.desconectar()
             servidor.detener()
 
+    def test_cambiar_modalidad_conserva_cartones_y_reconexion_inmediata(self) -> None:
+        self.dao.registrar_usuario(Usuario(id="p3", nombre="Mario", saldo=100.0), "pass123")
+        servidor = ServidorTCP(host="127.0.0.1", puerto=0, precio_carton=10.0, premio_partida=50.0)
+        servidor.iniciar()
+        puerto = servidor._server_socket.getsockname()[1]
+
+        ev_login1 = threading.Event()
+        ev_cartones1 = threading.Event()
+        ev_config_mod = threading.Event()
+        ev_desconectado1 = threading.Event()
+        configs_recibidas = []
+
+        def on_msg1(m: Mensaje) -> None:
+            if m.tipo == TipoMensaje.LOGIN_OK:
+                ev_login1.set()
+            elif m.tipo == TipoMensaje.CARTONES_ASIGNADOS:
+                ev_cartones1.set()
+            elif m.tipo == TipoMensaje.CONFIG_PARTIDA:
+                datos = m.obtener_datos() or {}
+                configs_recibidas.append(datos)
+                if datos.get("modalidad") == TipoJuego.CUATRO_ESQUINAS.name:
+                    ev_config_mod.set()
+
+        cli1 = ClienteTCP(
+            on_mensaje=on_msg1,
+            on_desconexion=lambda _mot: ev_desconectado1.set(),
+        )
+        cli1.conectar("127.0.0.1", puerto)
+        cli2 = None
+        try:
+            cli1.enviar_login("p3", "pass123")
+            self.assertTrue(ev_login1.wait(timeout=2.0))
+            cli1.comprar_cartones(2)
+            self.assertTrue(ev_cartones1.wait(timeout=2.0))
+            self.assertEqual(servidor.contar_cartones_usuario("p3"), 2)
+
+            # Cambiar modalidad antes y durante la partida NO quita cartones
+            servidor.cambiar_modalidad(TipoJuego.CUATRO_ESQUINAS)
+            self.assertTrue(ev_config_mod.wait(timeout=2.0))
+            self.assertEqual(servidor.contar_cartones_usuario("p3"), 2)
+
+            servidor.iniciar_partida(TipoJuego.CUATRO_ESQUINAS)
+            servidor.cambiar_modalidad(TipoJuego.DIAGONAL)
+            self.assertEqual(servidor.gestor.get_modalidad_activa(), TipoJuego.DIAGONAL)
+            self.assertEqual(servidor.contar_cartones_usuario("p3"), 2)
+
+            # Reiniciar ronda conservando cartones mantiene los 2 cartones
+            servidor.reiniciar_ronda(conservar_cartones=True)
+            self.assertEqual(servidor.contar_cartones_usuario("p3"), 2)
+
+            # Reconexión inmediata del mismo jugador SIN esperar a que cierre la sesión anterior
+            ev_login2 = threading.Event()
+            ev_cartones2 = threading.Event()
+            cartones_reconn = []
+
+            def on_msg2(m: Mensaje) -> None:
+                if m.tipo == TipoMensaje.LOGIN_OK:
+                    ev_login2.set()
+                elif m.tipo == TipoMensaje.CARTONES_ASIGNADOS:
+                    cartones_reconn.extend(m.obtener_datos() or [])
+                    ev_cartones2.set()
+
+            cli2 = ClienteTCP(on_mensaje=on_msg2)
+            cli2.conectar("127.0.0.1", puerto)
+            cli2.enviar_login("p3", "pass123")
+            self.assertTrue(ev_login2.wait(timeout=2.0))
+            self.assertTrue(ev_cartones2.wait(timeout=2.0))
+            self.assertEqual(len(cartones_reconn), 2)
+            self.assertTrue(ev_desconectado1.wait(timeout=2.0))
+
+            # La nueva sesión sigue activa incluso después de que la vieja se desconectó
+            conectados = [u.id for u in servidor.obtener_usuarios_conectados()]
+            self.assertEqual(conectados, ["p3"])
+        finally:
+            cli1.desconectar()
+            if cli2 is not None:
+                cli2.desconectar()
+            servidor.detener()
+
 
 if __name__ == "__main__":
     unittest.main()

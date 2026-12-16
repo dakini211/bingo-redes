@@ -215,8 +215,8 @@ class ClienteApp(ctk.CTk):
 
     def _hilo_conectar(self, ip: str, puerto: int, id_usuario: str, password: str) -> None:
         cliente = ClienteTCP(
-            on_mensaje=lambda msg: self.after(0, lambda m=msg: self._manejar_mensaje(m)),
-            on_desconexion=lambda mot: self.after(0, lambda r=mot: self._manejar_desconexion(r)),
+            on_mensaje=lambda msg: self.after(0, lambda c=cliente, m=msg: self._manejar_mensaje(c, m)),
+            on_desconexion=lambda mot: self.after(0, lambda c=cliente, r=mot: self._manejar_desconexion(c, r)),
         )
         try:
             cliente.conectar(ip, puerto, timeout=5.0)
@@ -250,7 +250,9 @@ class ClienteApp(ctk.CTk):
         )
         self._arena.pack(fill="both", expand=True)
 
-    def _manejar_mensaje(self, mensaje: Mensaje) -> None:
+    def _manejar_mensaje(self, cliente: ClienteTCP, mensaje: Mensaje) -> None:
+        if self._cliente is not cliente:
+            return
         tipo = mensaje.tipo
         datos = mensaje.obtener_datos()
 
@@ -289,11 +291,15 @@ class ClienteApp(ctk.CTk):
         elif tipo == TipoMensaje.ERROR:
             self._arena.manejar_error((datos or {}).get("mensaje", "Error del servidor"))
 
-    def _manejar_desconexion(self, motivo: str) -> None:
+    def _manejar_desconexion(self, cliente: ClienteTCP, motivo: str) -> None:
+        if self._cliente is not cliente:
+            return
         self._cliente = None
         self._conectando = False
         if self._arena is not None:
             self._mostrar_login(f"Desconectado del servidor: {motivo}")
+        else:
+            self._fallo_conexion(f"Desconectado del servidor: {motivo}")
 
     def _desconectar_manual(self) -> None:
         if self._cliente is not None:

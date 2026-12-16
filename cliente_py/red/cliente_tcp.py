@@ -37,18 +37,19 @@ class ClienteTCP:
         hilo.start()
 
     def desconectar(self) -> None:
-        """Cierra la conexión TCP."""
+        """Cierra la conexión TCP de forma segura ante llamadas concurrentes."""
         self._conectado = False
-        if self._socket:
+        sock = self._socket
+        self._socket = None
+        if sock is not None:
             try:
-                self._socket.shutdown(socket.SHUT_RDWR)
+                sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
             try:
-                self._socket.close()
+                sock.close()
             except OSError:
                 pass
-            self._socket = None
 
     def enviar_login(self, id_usuario: str, password: str) -> bool:
         """Envía credenciales encriptadas al servidor."""

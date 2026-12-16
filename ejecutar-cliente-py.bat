@@ -1,3 +1,7 @@
 @echo off
 cd /d "%~dp0"
-start "" pythonw -m cliente_py.cliente_app
+if exist ".venv\Scripts\pythonw.exe" (
+    start "" ".venv\Scripts\pythonw.exe" -m cliente_py.cliente_app
+) else (
+    start "" pythonw -m cliente_py.cliente_app
+)

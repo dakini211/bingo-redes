@@ -757,6 +757,12 @@ class ArenaJugador(ctk.CTkFrame):
 
         self._tablero.actualizar(historial, numero)
 
+        # Si el jugador se reconectó con historial previo, marcar automáticamente bolitas anteriores
+        if len(historial) > 1:
+            for bolita_previa in historial[:-1]:
+                if bolita_previa not in self._pendientes_automarcado and self._hay_celda_sin_marcar(bolita_previa):
+                    self._marcar_numero_en_todos(bolita_previa)
+
         # Iniciar temporizador de 10s si el numero esta sin marcar en algun carton
         if self._hay_celda_sin_marcar(numero):
             self._pendientes_automarcado[numero] = time.monotonic() + self.SEGUNDOS_AUTOMARCADO
@@ -775,7 +781,37 @@ class ArenaJugador(ctk.CTkFrame):
             text=f"Precio cartón: ${self._precio_carton:.2f}  |  Premio: ${self._premio_partida:.2f}"
         )
 
-    def _reiniciar_estado_visual_ronda(self) -> None:
+        nombre_mod = datos.get("modalidad")
+        if nombre_mod:
+            try:
+                nueva_mod = TipoJuego[nombre_mod]
+            except KeyError:
+                nueva_mod = None
+            if nueva_mod is not None:
+                cambio = self._modalidad != nueva_mod
+                self._modalidad = nueva_mod
+                self._icono_modalidad.actualizar(nueva_mod)
+                if self._partida_en_curso:
+                    self._lbl_kpi_modalidad.configure(
+                        text=nueva_mod.value, text_color=tema.ACCENT_CYAN
+                    )
+                else:
+                    self._lbl_kpi_modalidad.configure(
+                        text=f"{nueva_mod.value} (en espera)", text_color=tema.TEXT_SECONDARY
+                    )
+                if cambio:
+                    ganadores = self._refrescar_todos_cartones()
+                    if self._serial_autobingo and self._serial_autobingo not in ganadores:
+                        self._serial_autobingo = None
+                        self._deadline_autobingo = None
+                        self._ocultar_banner_autobingo()
+                    self._verificar_victoria_y_autobingo()
+                    if self._partida_en_curso:
+                        self.mostrar_estado(
+                            f"El administrador cambió la modalidad a: {nueva_mod.value} (tus cartones siguen activos)."
+                        )
+
+    def _reiniciar_estado_visual_ronda(self, limpiar_cartones: bool = True) -> None:
         self._partida_en_curso = False
         self._bingo_cantado = False
         self._tiene_carton_ganador = False
@@ -797,14 +833,24 @@ class ArenaJugador(ctk.CTkFrame):
             c.actualizar(None, resaltado=False)
         self._tablero.reiniciar()
 
-        self._cartones.clear()
+        if limpiar_cartones:
+            self._cartones.clear()
+        else:
+            for carton in self._cartones:
+                carton.marcados = [[False for _ in range(5)] for _ in range(5)]
+                carton.marcados[2][2] = True
+
         self._renderizar_cartones()
         self._actualizar_controles_compra()
 
     def manejar_nueva_ronda(self, datos: dict) -> None:
+        limpiar = bool(datos.get("limpiar_cartones", True))
+        self._reiniciar_estado_visual_ronda(limpiar_cartones=limpiar)
         self.manejar_config_partida(datos)
-        self._reiniciar_estado_visual_ronda()
-        self.mostrar_estado("Nueva ronda abierta. Ya puedes comprar cartones.")
+        if limpiar:
+            self.mostrar_estado("Nueva ronda abierta. Ya puedes comprar cartones.")
+        else:
+            self.mostrar_estado("Tablero reiniciado. Tus cartones comprados siguen activos.")
 
     def manejar_error(self, mensaje: str) -> None:
         if "agotaron las 75 bolitas" in mensaje.lower():
